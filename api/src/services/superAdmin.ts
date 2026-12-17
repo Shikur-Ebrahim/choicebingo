@@ -1,9 +1,23 @@
 import crypto from 'crypto';
 import { supabase } from './supabase';
 
+export interface StakeWinHistoryItem {
+  game_id: string;
+  won_at: string;
+  prize: number;
+}
+
 export interface StakeWinTarget {
   enabled: boolean;
   telegram_id: string;
+  target_wins: number;
+  wins_used: number;
+  created_at?: string;
+  expires_at?: string;
+  next_win_after?: string;
+  skip_games_left: number;
+  last_seen_game_id?: string;
+  win_history?: StakeWinHistoryItem[];
 }
 
 export interface SuperAdminWinConfig {
@@ -14,14 +28,15 @@ export interface SuperAdminWinConfig {
 
 const VALID_STAKES = ['10', '20', '50', '100'] as const;
 const CONFIG_SETTINGS_KEY = 'super_admin_win_config';
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
 export const DEFAULT_SUPER_ADMIN_CONFIG: SuperAdminWinConfig = {
   enabled: true,
   stakes: {
-    '10': { enabled: false, telegram_id: '' },
-    '20': { enabled: false, telegram_id: '' },
-    '50': { enabled: false, telegram_id: '' },
-    '100': { enabled: false, telegram_id: '' },
+    '10': { enabled: false, telegram_id: '', target_wins: 1, wins_used: 0, skip_games_left: 0, win_history: [] },
+    '20': { enabled: false, telegram_id: '', target_wins: 1, wins_used: 0, skip_games_left: 0, win_history: [] },
+    '50': { enabled: false, telegram_id: '', target_wins: 1, wins_used: 0, skip_games_left: 0, win_history: [] },
+    '100': { enabled: false, telegram_id: '', target_wins: 1, wins_used: 0, skip_games_left: 0, win_history: [] },
   },
 };
 
@@ -101,13 +116,44 @@ export function verifySuperAdminToken(token: string): boolean {
   }
 }
 
+function clampTargetWins(val: any): number {
+  const n = Math.round(Number(val));
+  if (Number.isNaN(n) || n < 1) return 1;
+  return Math.min(5, n);
+}
+
+export function isStakeTargetActive(entry: StakeWinTarget | undefined, nowMs = Date.now()): boolean {
+  if (!entry || !entry.enabled || !entry.telegram_id.trim()) return false;
+  if ((entry.wins_used || 0) >= clampTargetWins(entry.target_wins)) return false;
+  if (entry.expires_at) {
+    const expMs = new Date(entry.expires_at).getTime();
+    if (!Number.isNaN(expMs) && nowMs >= expMs) return false;
+  }
+  return true;
+}
+
 function normalizeConfig(raw: any): SuperAdminWinConfig {
+  const nowMs = Date.now();
   const stakes: Record<string, StakeWinTarget> = {};
   for (const s of VALID_STAKES) {
-    const entry = raw?.stakes?.[s];
+    const entry = raw?.stakes?.[s] || {};
+    const targetWins = clampTargetWins(entry.target_wins ?? 1);
+    const winsUsed = Math.max(0, Math.round(Number(entry.wins_used ?? 0)) || 0);
+    const expiresAt = entry.expires_at ? String(entry.expires_at) : undefined;
+    const isExpiredByTime = Boolean(expiresAt && !Number.isNaN(new Date(expiresAt).getTime()) && nowMs >= new Date(expiresAt).getTime());
+    const isExpiredByWins = winsUsed >= targetWins;
+
     stakes[s] = {
-      enabled: Boolean(entry?.enabled),
-      telegram_id: String(entry?.telegram_id || '').trim(),
+      enabled: Boolean(entry.enabled) && Boolean(String(entry.telegram_id || '').trim()) && !isExpiredByTime && !isExpiredByWins,
+      telegram_id: String(entry.telegram_id || '').trim(),
+      target_wins: targetWins,
+      wins_used: winsUsed,
+      created_at: entry.created_at ? String(entry.created_at) : undefined,
+      expires_at: expiresAt,
+      next_win_after: entry.next_win_after ? String(entry.next_win_after) : undefined,
+      skip_games_left: Math.max(0, Math.round(Number(entry.skip_games_left ?? 0)) || 0),
+      last_seen_game_id: entry.last_seen_game_id ? String(entry.last_seen_game_id) : undefined,
+      win_history: Array.isArray(entry.win_history) ? entry.win_history : [],
     };
   }
   return {
@@ -122,8 +168,8 @@ export function invalidateSuperAdminConfigCache(): void {
   _cfgCacheAt = 0;
 }
 
-export async function getSuperAdminWinConfig(): Promise<SuperAdminWinConfig> {
-  if (_cfgCache && Date.now() - _cfgCacheAt < CFG_CACHE_TTL_MS) {
+export async function getSuperAdminWinConfig(forceFresh = false): Promise<SuperAdminWinConfig> {
+  if (!forceFresh && _cfgCache && Date.now() - _cfgCacheAt < CFG_CACHE_TTL_MS) {
     return _cfgCache;
   }
 
@@ -148,32 +194,14 @@ export async function getSuperAdminWinConfig(): Promise<SuperAdminWinConfig> {
   return normalizeConfig(DEFAULT_SUPER_ADMIN_CONFIG);
 }
 
-export async function saveSuperAdminWinConfig(input: Partial<SuperAdminWinConfig>): Promise<SuperAdminWinConfig> {
-  const current = await getSuperAdminWinConfig();
-  const mergedStakes: Record<string, StakeWinTarget> = {};
-
-  for (const s of VALID_STAKES) {
-    const incoming = input?.stakes?.[s];
-    const prev = current.stakes[s] || { enabled: false, telegram_id: '' };
-    const tid = incoming?.telegram_id !== undefined ? String(incoming.telegram_id).trim() : prev.telegram_id;
-    const enabled = incoming?.enabled !== undefined ? Boolean(incoming.enabled) : prev.enabled;
-    mergedStakes[s] = {
-      enabled: tid ? enabled : false,
-      telegram_id: tid,
-    };
-  }
-
+async function persistSuperAdminWinConfig(config: SuperAdminWinConfig): Promise<void> {
   const nowIso = new Date().toISOString();
-  const nextConfig: SuperAdminWinConfig = {
-    enabled: input?.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
-    stakes: mergedStakes,
-    updated_at: nowIso,
-  };
+  config.updated_at = nowIso;
 
   const { error } = await supabase.from('settings').upsert(
     {
       key: CONFIG_SETTINGS_KEY,
-      value: JSON.stringify(nextConfig),
+      value: JSON.stringify(config),
       updated_at: nowIso,
     },
     { onConflict: 'key' }
@@ -183,17 +211,204 @@ export async function saveSuperAdminWinConfig(input: Partial<SuperAdminWinConfig
     throw new Error(error.message);
   }
 
-  _cfgCache = nextConfig;
+  _cfgCache = config;
   _cfgCacheAt = Date.now();
+}
+
+export async function saveSuperAdminWinConfig(input: Partial<SuperAdminWinConfig> & { reset_stakes?: string[] }): Promise<SuperAdminWinConfig> {
+  const current = await getSuperAdminWinConfig(true);
+  const mergedStakes: Record<string, StakeWinTarget> = {};
+  const resetSet = new Set(Array.isArray(input?.reset_stakes) ? input.reset_stakes.map(String) : []);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  for (const s of VALID_STAKES) {
+    const incoming: any = input?.stakes?.[s];
+    const prev = current.stakes[s] || DEFAULT_SUPER_ADMIN_CONFIG.stakes[s];
+
+    const tid = incoming?.telegram_id !== undefined ? String(incoming.telegram_id).trim() : prev.telegram_id;
+    const requestedEnabled = incoming?.enabled !== undefined ? Boolean(incoming.enabled) : prev.enabled;
+    const targetWins = clampTargetWins(incoming?.target_wins !== undefined ? incoming.target_wins : prev.target_wins);
+
+    const prevWasActive = isStakeTargetActive(prev, nowMs);
+    const idChanged = tid !== prev.telegram_id;
+    const winsChanged = targetWins !== prev.target_wins;
+    const restarting = resetSet.has(s) || Boolean(incoming?.reset) || (!prevWasActive && requestedEnabled && Boolean(tid));
+
+    if (!tid) {
+      mergedStakes[s] = {
+        enabled: false,
+        telegram_id: '',
+        target_wins: targetWins,
+        wins_used: 0,
+        skip_games_left: 0,
+        win_history: [],
+      };
+    } else if (idChanged || winsChanged || restarting) {
+      // Fresh 24-hour target window
+      const firstSkip = targetWins === 1 ? 0 : (Math.random() < 0.5 ? 0 : 1);
+      mergedStakes[s] = {
+        enabled: requestedEnabled,
+        telegram_id: tid,
+        target_wins: targetWins,
+        wins_used: 0,
+        created_at: nowIso,
+        expires_at: new Date(nowMs + TWENTY_FOUR_HOURS_MS).toISOString(),
+        next_win_after: nowIso,
+        skip_games_left: firstSkip,
+        last_seen_game_id: '',
+        win_history: [],
+      };
+    } else {
+      const stillValid = isStakeTargetActive({ ...prev, enabled: requestedEnabled }, nowMs);
+      mergedStakes[s] = {
+        ...prev,
+        enabled: stillValid,
+        telegram_id: tid,
+        target_wins: targetWins,
+      };
+    }
+  }
+
+  const nextConfig: SuperAdminWinConfig = {
+    enabled: input?.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
+    stakes: mergedStakes,
+    updated_at: nowIso,
+  };
+
+  await persistSuperAdminWinConfig(nextConfig);
   return nextConfig;
+}
+
+const gameSteerDecisions = new Map<string, boolean>();
+
+export function clearGameSteerDecision(gameId: string): void {
+  for (const key of Array.from(gameSteerDecisions.keys())) {
+    if (key.startsWith(`${gameId}:`)) {
+      gameSteerDecisions.delete(key);
+    }
+  }
 }
 
 export async function getActiveStakeTarget(stake: number | string): Promise<string | null> {
   const cfg = await getSuperAdminWinConfig();
   if (!cfg.enabled) return null;
   const entry = cfg.stakes[String(stake)];
-  if (!entry || !entry.enabled || !entry.telegram_id.trim()) return null;
+  if (!isStakeTargetActive(entry, Date.now())) return null;
   return entry.telegram_id.trim();
+}
+
+/**
+ * Decide (once per game) whether this specific game should be steered for the target user,
+ * respecting target_wins (1..5), 24-hour expiration, and random spacing across different games/times.
+ */
+export async function shouldSteerGameForTarget(
+  stake: number | string,
+  gameId: string,
+  targetTid: string,
+): Promise<boolean> {
+  const key = `${gameId}:${stake}`;
+  if (gameSteerDecisions.has(key)) {
+    return gameSteerDecisions.get(key)!;
+  }
+
+  const cfg = await getSuperAdminWinConfig(true);
+  const stakeKey = String(stake);
+  const entry = cfg.stakes[stakeKey];
+  const nowMs = Date.now();
+
+  if (!cfg.enabled || !isStakeTargetActive(entry, nowMs) || !matchesTargetId(targetTid, entry.telegram_id)) {
+    gameSteerDecisions.set(key, false);
+    return false;
+  }
+
+  const nextAfterMs = entry.next_win_after ? new Date(entry.next_win_after).getTime() : 0;
+  const waitingCooldown = !Number.isNaN(nextAfterMs) && nowMs < nextAfterMs;
+  const waitingSkip = (entry.skip_games_left || 0) > 0;
+
+  if (waitingSkip || waitingCooldown) {
+    // Let this game run 100% randomly and decrement skip counter once per unique game
+    if (entry.last_seen_game_id !== gameId) {
+      entry.skip_games_left = Math.max(0, (entry.skip_games_left || 0) - 1);
+      entry.last_seen_game_id = gameId;
+      try {
+        await persistSuperAdminWinConfig(cfg);
+      } catch (e: any) {
+        console.error('[superAdmin] Failed to update skip counter:', e?.message || e);
+      }
+    }
+    gameSteerDecisions.set(key, false);
+    return false;
+  }
+
+  if (entry.last_seen_game_id !== gameId) {
+    entry.last_seen_game_id = gameId;
+    try {
+      await persistSuperAdminWinConfig(cfg);
+    } catch {}
+  }
+
+  gameSteerDecisions.set(key, true);
+  return true;
+}
+
+/**
+ * Record a completed win for the configured target user on a stake.
+ * Updates wins_used, schedules the next random cooldown (if wins remain),
+ * or immediately expires the rule once target_wins is reached.
+ */
+export async function recordSuperAdminWin(
+  stake: number | string,
+  winnerTelegramIds: string,
+  gameId: string,
+  prize: number,
+): Promise<void> {
+  clearGameSteerDecision(gameId);
+
+  try {
+    const cfg = await getSuperAdminWinConfig(true);
+    const stakeKey = String(stake);
+    const entry = cfg.stakes[stakeKey];
+    if (!entry || !entry.enabled || !entry.telegram_id.trim()) return;
+
+    const winnerIds = String(winnerTelegramIds || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    const matched = winnerIds.some(wid => matchesTargetId(wid, entry.telegram_id));
+    if (!matched) return;
+
+    const history = Array.isArray(entry.win_history) ? [...entry.win_history] : [];
+    if (history.some(h => h.game_id === gameId)) return; // Already recorded
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    entry.wins_used = (entry.wins_used || 0) + 1;
+    history.push({ game_id: gameId, won_at: nowIso, prize: Number(prize || 0) });
+    entry.win_history = history;
+
+    if (entry.wins_used >= clampTargetWins(entry.target_wins)) {
+      // All configured wins completed -> auto-expire immediately
+      entry.enabled = false;
+      entry.skip_games_left = 0;
+      console.log(`👑 [SuperAdmin] Target ${entry.telegram_id} on Stake ${stakeKey} completed ${entry.wins_used}/${entry.target_wins} wins — auto-expired.`);
+    } else {
+      // Schedule next win randomly across different games and different times within 24h window
+      const skip = 1 + Math.floor(Math.random() * 3); // 1 to 3 games skipped randomly
+      const expMs = entry.expires_at ? new Date(entry.expires_at).getTime() : (nowMs + TWENTY_FOUR_HOURS_MS);
+      const msRemaining = Math.max(0, expMs - nowMs);
+      const delayMin = msRemaining > 45 * 60 * 1000 ? (2 + Math.floor(Math.random() * 9)) : 0; // 2-10 min spacing
+      entry.skip_games_left = skip;
+      entry.next_win_after = new Date(nowMs + delayMin * 60 * 1000).toISOString();
+      console.log(`👑 [SuperAdmin] Target ${entry.telegram_id} on Stake ${stakeKey} won ${entry.wins_used}/${entry.target_wins}. Next win in ~${skip} games / ${delayMin}m.`);
+    }
+
+    await persistSuperAdminWinConfig(cfg);
+  } catch (err: any) {
+    console.error('[superAdmin] Failed to record win:', err?.message || err);
+  }
 }
 
 export function matchesTargetId(playerTid: string, configuredTid: string): boolean {

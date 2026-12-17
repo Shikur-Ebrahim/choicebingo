@@ -20,6 +20,9 @@ import {
   getActiveStakeTarget,
   matchesTargetId,
   pickSmartBallForTarget,
+  shouldSteerGameForTarget,
+  recordSuperAdminWin,
+  clearGameSteerDecision,
 } from './superAdmin';
 
 const TICK_MS = 500; // 500ms tick for exact call_interval_ms execution
@@ -100,6 +103,7 @@ class BingoEngine {
    * Schedule 2-minute delayed deletion for a finished game and its bingo_players
    */
   scheduleGameCleanup(gameId: string) {
+    clearGameSteerDecision(gameId);
     setTimeout(async () => {
       try {
         await supabase.from('bingo_players').delete().eq('game_id', gameId);
@@ -813,6 +817,7 @@ class BingoEngine {
     const pool = Array.from({ length: 75 }, (_, i) => i + 1).filter(n => !called.includes(n));
 
     if (pool.length === 0) {
+      clearGameSteerDecision(game.id);
       await supabase.from('bingo_games').update({
         status: 'finished',
         finished_at: new Date().toISOString(),
@@ -844,7 +849,10 @@ class BingoEngine {
             }
           }
           if (targetCards.length > 0) {
-            num = pickSmartBallForTarget(pool, called, targetCards, opponentCards);
+            const steer = await shouldSteerGameForTarget(game.stake, game.id, targetTid);
+            if (steer) {
+              num = pickSmartBallForTarget(pool, called, targetCards, opponentCards);
+            }
           }
         }
       }
@@ -976,6 +984,7 @@ class BingoEngine {
           : `🎉 BINGO! You won ${finalPrize} ETB on Cartela #${w.cartela_number}!`;
           
         await notify(w.telegram_id, msg);
+        await recordSuperAdminWin(stake, w.telegram_id, gameId, finalPrize);
         console.log(`🏆 Game #${gameLabel}: Single winner ${w.first_name} — ${finalPrize} ETB`);
       }
       return;
@@ -1020,6 +1029,7 @@ class BingoEngine {
           );
         }
       }
+      await recordSuperAdminWin(stake, `${w1.telegram_id},${w2.telegram_id}`, gameId, splitPrize);
       console.log(`🤝 Game #${gameLabel}: 2-way tie — ${w1.first_name} & ${w2.first_name} — ${splitPrize} ETB each`);
       return;
     }

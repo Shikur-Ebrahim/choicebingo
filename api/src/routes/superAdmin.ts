@@ -7,6 +7,7 @@ import {
   saveSuperAdminWinConfig,
   verifySuperAdminCredentials,
   verifySuperAdminToken,
+  matchesTargetId,
 } from '../services/superAdmin';
 
 const router = Router();
@@ -61,10 +62,83 @@ router.post('/login', (req: Request, res: Response) => {
 // GET /api/super-admin/config
 router.get('/config', requireSuperAdmin, async (_req: Request, res: Response) => {
   try {
-    const config = await getSuperAdminWinConfig();
+    const config = await getSuperAdminWinConfig(true);
     res.json({ success: true, config });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to load configuration' });
+  }
+});
+
+// GET /api/super-admin/stake-statuses
+router.get('/stake-statuses', requireSuperAdmin, async (_req: Request, res: Response) => {
+  try {
+    const cfg = await getSuperAdminWinConfig(true);
+    const stakes = [10, 20, 50, 100];
+    const { data: activeGames } = await supabase
+      .from('bingo_games')
+      .select('id, stake, status, start_at, called_numbers, prize_pool, created_at')
+      .in('status', ['waiting', 'calling'])
+      .order('created_at', { ascending: false });
+
+    const gameByStake: Record<string, any> = {};
+    for (const g of activeGames || []) {
+      const k = String(g.stake);
+      if (!gameByStake[k]) {
+        gameByStake[k] = g;
+      } else if (g.status === 'calling' && gameByStake[k].status !== 'calling') {
+        gameByStake[k] = g;
+      }
+    }
+
+    const gameIds = Object.values(gameByStake).map((g: any) => g.id);
+    const { data: playerRows } = gameIds.length
+      ? await supabase.from('bingo_players').select('game_id, telegram_id').in('game_id', gameIds)
+      : { data: [] as any[] };
+
+    const nowMs = Date.now();
+    const statuses: Record<string, any> = {};
+
+    for (const s of stakes) {
+      const k = String(s);
+      const g = gameByStake[k];
+      if (!g) {
+        statuses[k] = { state: 'not_started', player_count: 0, called_count: 0, prize_pool: 0, seconds_left: 0, target_joined: false };
+        continue;
+      }
+      const rows = (playerRows || []).filter((r: any) => r.game_id === g.id);
+      const uniqueIds = new Set(rows.map((r: any) => String(r.telegram_id)));
+      const targetTid = cfg.stakes?.[k]?.telegram_id || '';
+      const targetJoined = Boolean(
+        targetTid && Array.from(uniqueIds).some(id => matchesTargetId(id, targetTid))
+      );
+
+      if (g.status === 'calling') {
+        statuses[k] = {
+          state: 'started',
+          player_count: uniqueIds.size,
+          called_count: Array.isArray(g.called_numbers) ? g.called_numbers.length : 0,
+          prize_pool: Number(g.prize_pool || 0),
+          seconds_left: 0,
+          target_joined: targetJoined,
+        };
+      } else {
+        const startMs = g.start_at ? new Date(g.start_at).getTime() : nowMs + 86400000;
+        const isCountdownActive = startMs <= nowMs + 86400000;
+        const secsLeft = isCountdownActive ? Math.max(0, Math.ceil((startMs - nowMs) / 1000)) : 0;
+        statuses[k] = {
+          state: (uniqueIds.size > 0 || isCountdownActive) ? 'waiting' : 'not_started',
+          player_count: uniqueIds.size,
+          called_count: 0,
+          prize_pool: Number(g.prize_pool || 0),
+          seconds_left: secsLeft,
+          target_joined: targetJoined,
+        };
+      }
+    }
+
+    res.json({ success: true, statuses, config: cfg });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load stake statuses' });
   }
 });
 

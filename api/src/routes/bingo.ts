@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
 import { generateBingoCard, checkBingo, setPlayerMode, getFixedCartela } from '../services/BingoEngine';
+import { recordSuperAdminWin } from '../services/superAdmin';
 import { getSettings } from './adminSettings';
 import { randomUUID } from 'crypto';
 
@@ -563,6 +564,8 @@ router.post('/claim', validateTelegramAuth, async (req: AuthRequest, res) => {
         total_wins: Number(u.total_wins || 0) + 1,
       }).eq('telegram_id', telegramId);
     }
+
+    await recordSuperAdminWin(game.stake, telegramId, game.id, finalPrize);
 
     res.json({
       success: true,
