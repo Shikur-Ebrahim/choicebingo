@@ -11,7 +11,7 @@ import NotificationModal, { NotificationItem } from '../components/NotificationM
 import LoyaltyClaimModal from '../components/LoyaltyClaimModal';
 
 export default function Home() {
-  const { user, language, setIsPhoneModalOpen, setProfileOpen } = useGameStore();
+  const { user, language, setIsPhoneModalOpen, setProfileOpen, isSuperAdmin } = useGameStore();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -21,6 +21,7 @@ export default function Home() {
 
   // Auto-prompt phone login once on first load in PWA / browser mode
   useEffect(() => {
+    if (isSuperAdmin) return;
     const isTg = typeof WebApp !== 'undefined' && Boolean(WebApp.initDataUnsafe?.user?.id);
     const pwaPhone = typeof window !== 'undefined' ? localStorage.getItem('cb_pwa_phone') : null;
     const alreadyPrompted = typeof window !== 'undefined' ? sessionStorage.getItem('cb_pwa_prompted') : null;
@@ -42,7 +43,7 @@ export default function Home() {
       }, 700);
       return () => clearTimeout(timer);
     }
-  }, [setIsPhoneModalOpen, user?.telegram_id]);
+  }, [setIsPhoneModalOpen, user?.telegram_id, isSuperAdmin]);
 
   const [homeGames, setHomeGames] = useState<Record<number, { pool: number; start_at?: string; status: string; players: number }>>({});
   const [homeTimeLeft, setHomeTimeLeft] = useState<Record<number, number>>({});

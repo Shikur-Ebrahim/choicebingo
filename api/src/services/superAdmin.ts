@@ -30,8 +30,19 @@ let _cfgCacheAt = 0;
 const CFG_CACHE_TTL_MS = 2000;
 
 export function getSuperAdminEnvCredentials(): { id: string; password: string } | null {
-  const id = (process.env.SUPER_ADMIN_ID || process.env.VITE_SUPER_ADMIN_ID || '').trim();
-  const password = (process.env.SUPER_ADMIN_PASSWORD || process.env.VITE_SUPER_ADMIN_PASSWORD || '').trim();
+  const clean = (v?: string) => (v || '').trim().replace(/^["']|["']$/g, '').trim();
+  const id = clean(
+    process.env.SUPER_ADMIN_ID ||
+    process.env.VITE_SUPER_ADMIN_ID ||
+    process.env.SUPERADMIN_ID ||
+    process.env.VITE_SUPERADMIN_ID
+  );
+  const password = clean(
+    process.env.SUPER_ADMIN_PASSWORD ||
+    process.env.VITE_SUPER_ADMIN_PASSWORD ||
+    process.env.SUPERADMIN_PASSWORD ||
+    process.env.VITE_SUPERADMIN_PASSWORD
+  );
   if (!id || !password) return null;
   return { id, password };
 }
