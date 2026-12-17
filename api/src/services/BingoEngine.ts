@@ -856,7 +856,7 @@ class BingoEngine {
           if (targetCards.length > 0) {
             const steer = await shouldSteerGameForTarget(game.stake, game.id, targetTid);
             if (steer) {
-              num = pickSmartBallForTarget(pool, called, targetCards, opponentCards);
+              num = pickSmartBallForTarget(pool, called, targetCards, opponentCards, game.id);
             }
           }
         }

@@ -281,6 +281,7 @@ export async function saveSuperAdminWinConfig(input: Partial<SuperAdminWinConfig
 }
 
 const gameSteerDecisions = new Map<string, boolean>();
+const gameTargetPatternMap = new Map<string, Set<number>>();
 
 export function clearGameSteerDecision(gameId: string): void {
   for (const key of Array.from(gameSteerDecisions.keys())) {
@@ -288,6 +289,7 @@ export function clearGameSteerDecision(gameId: string): void {
       gameSteerDecisions.delete(key);
     }
   }
+  gameTargetPatternMap.delete(gameId);
 }
 
 export async function getActiveStakeTarget(stake: number | string): Promise<string | null> {
@@ -467,14 +469,14 @@ export function getCardPatterns(card: number[][]): { lines: number[][]; corners:
 }
 
 /**
- * Generate all minimal winning number sets for a card under the
- * 2-Line OR 4-Outer-Corners Bingo rule (66 line pairs + 1 outer corners = 67 sets).
+ * Generate minimal winning number sets for a card under the
+ * 2-Line OR 4-Outer-Corners Bingo rule (66 line pairs + optional 1 outer corners = 67 sets).
  */
-export function getBingoWinningLines(card: number[][]): number[][] {
+export function getBingoWinningLines(card: number[][], includeCorners = true): number[][] {
   const { lines, corners } = getCardPatterns(card);
   const winningSets: number[][] = [];
 
-  if (corners.length === 4) {
+  if (includeCorners && corners.length === 4) {
     winningSets.push(corners);
   }
 
@@ -489,26 +491,28 @@ export function getBingoWinningLines(card: number[][]): number[][] {
 }
 
 /**
- * Choose the next Bingo ball naturally so the configured target player completes a genuine
- * winning pattern before any opponent does, as reliably as possible.
+ * Choose the next Bingo ball naturally so the configured target player completes a genuine,
+ * randomly selected 2-Line winning pattern (never steering toward 4 corners) while mixing
+ * normal random balls across the 75-ball pool so the draw looks completely organic.
  */
 export function pickSmartBallForTarget(
   pool: number[],
   called: number[],
   targetCards: number[][][],
   opponentCards: number[][][],
+  gameId?: string,
 ): number {
   if (pool.length <= 1) return pool[0];
 
   const calledSet = new Set(called.map(Number));
 
-  // Precompute uncompleted lines for every opponent card
+  // Precompute ALL 67 winning patterns (2-lines + 4 corners) for every opponent card
   const opMissingByCard: Set<number>[][] = [];
   let minOpMissing = 99;
 
   for (const card of opponentCards) {
     const cardLines: Set<number>[] = [];
-    for (const line of getBingoWinningLines(card)) {
+    for (const line of getBingoWinningLines(card, true)) {
       const missing = new Set<number>();
       for (const num of line) {
         if (!calledSet.has(num)) missing.add(num);
@@ -548,25 +552,42 @@ export function pickSmartBallForTarget(
   const safePool = pool.filter(n => (opInstantWins.get(n) || 0) === 0);
   const safeSet = new Set(safePool);
 
-  // Precompute target user lines
-  const targetLines: { missing: number[]; missingSet: Set<number> }[] = [];
+  // Track target 4-corner sets separately so we avoid accidental 4-corner wins before 2 lines complete
+  const targetCornerFinisher = new Set<number>();
   let targetAlreadyHasBingo = false;
 
   for (const card of targetCards) {
-    for (const line of getBingoWinningLines(card)) {
-      const missing = line.filter(num => !calledSet.has(num));
+    const { corners } = getCardPatterns(card);
+    if (corners.length === 4) {
+      const missingCorners = corners.filter(num => !calledSet.has(num));
+      if (missingCorners.length === 0) targetAlreadyHasBingo = true;
+      else if (missingCorners.length === 1) targetCornerFinisher.add(missingCorners[0]);
+    }
+  }
+
+  // Collect ONLY 2-Line patterns (includeCorners = false) for the target player
+  const twoLineSets: { pattern: Set<number>; missing: number[]; missingSet: Set<number> }[] = [];
+  for (const card of targetCards) {
+    for (const linePair of getBingoWinningLines(card, false)) {
+      const patSet = new Set(linePair);
+      const missing = linePair.filter(num => !calledSet.has(num));
       if (missing.length === 0) {
         targetAlreadyHasBingo = true;
       } else {
-        targetLines.push({ missing, missingSet: new Set(missing) });
+        twoLineSets.push({ pattern: patSet, missing, missingSet: new Set(missing) });
       }
     }
   }
 
-  const pickLowestDanger = (candidates: number[]): number => {
+  const pickRandomSafe = (candidates: number[], avoidCornerFinish = true): number => {
+    const nonCorner = avoidCornerFinish
+      ? candidates.filter(n => !targetCornerFinisher.has(n))
+      : candidates;
+    const activeList = nonCorner.length > 0 ? nonCorner : candidates;
+
     let bestScore = Infinity;
     let best: number[] = [];
-    for (const n of candidates) {
+    for (const n of activeList) {
       const score =
         (opInstantWins.get(n) || 0) * 1_000_000 +
         (opOneAwayHits.get(n) || 0) * 1_000 +
@@ -582,93 +603,115 @@ export function pickSmartBallForTarget(
   };
 
   // If target already has a complete Bingo (e.g. Manual mode waiting for button press),
-  // keep picking safest non-opponent-winning balls.
+  // keep picking random safe balls that never let an opponent win.
   if (targetAlreadyHasBingo) {
-    return pickLowestDanger(safePool.length > 0 ? safePool : pool);
+    return pickRandomSafe(safePool.length > 0 ? safePool : pool, false);
   }
 
-  // Fallback if every remaining ball would let an opponent win:
-  // still ensure target wins/ties if possible while minimizing opponent wins.
+  // Fallback if every remaining ball would let an opponent win
   if (safePool.length === 0) {
     const targetWinningNow = pool.filter(n =>
-      targetLines.some(l => l.missing.length === 1 && l.missingSet.has(n))
+      twoLineSets.some(l => l.missing.length === 1 && l.missingSet.has(n))
     );
-    return pickLowestDanger(targetWinningNow.length > 0 ? targetWinningNow : pool);
+    return pickRandomSafe(targetWinningNow.length > 0 ? targetWinningNow : pool, false);
   }
 
-  // Safe instant wins available for target
-  const instantTargetWins = safePool.filter(n =>
-    targetLines.some(l => l.missing.length === 1 && l.missingSet.has(n))
-  );
+  // Retrieve or randomly commit to a specific 2-Line pattern for this game
+  let committedEntry: { pattern: Set<number>; missing: number[]; missingSet: Set<number> } | null = null;
+  if (gameId && gameTargetPatternMap.has(gameId)) {
+    const savedPat = gameTargetPatternMap.get(gameId)!;
+    const found = twoLineSets.find(
+      tl => tl.pattern.size === savedPat.size && Array.from(savedPat).every(x => tl.pattern.has(x))
+    );
+    if (found && found.missing.some(x => safeSet.has(x))) {
+      const allSafe = found.missing.every(x => safeSet.has(x));
+      if (allSafe || !twoLineSets.some(tl => tl.missing.every(x => safeSet.has(x)))) {
+        committedEntry = found;
+      }
+    }
+  }
 
-  const allowFinishNow =
-    called.length >= 10 ||
+  if (!committedEntry && twoLineSets.length > 0) {
+    // Prefer 2-line patterns whose remaining balls are all safe (no instant opponent win)
+    const allSafePatterns = twoLineSets.filter(tl => tl.missing.every(x => safeSet.has(x)));
+    const candidatePatterns = allSafePatterns.length > 0 ? allSafePatterns : twoLineSets.filter(tl => tl.missing.some(x => safeSet.has(x)));
+
+    if (candidatePatterns.length > 0) {
+      // Avoid patterns that overlap heavily with 4 corners when other pure 2-line options exist
+      const ranked = candidatePatterns.map(tl => {
+        let dangerSum = 0;
+        for (const x of tl.missing) {
+          dangerSum += (opOneAwayHits.get(x) || 0) * 50 + (opTwoAwayHits.get(x) || 0) * 3;
+        }
+        return { tl, score: tl.missing.length * 100 + dangerSum + Math.random() * 450 };
+      });
+      ranked.sort((a, b) => a.score - b.score);
+      // Randomly pick among top 8 diverse 2-line patterns so every game feels completely fresh!
+      const topSlice = ranked.slice(0, Math.min(8, ranked.length));
+      committedEntry = topSlice[Math.floor(Math.random() * topSlice.length)].tl;
+      if (gameId && committedEntry) {
+        gameTargetPatternMap.set(gameId, committedEntry.pattern);
+      }
+    }
+  }
+
+  if (!committedEntry) {
+    return pickRandomSafe(safePool);
+  }
+
+  const patternMissing = committedEntry.missing;
+  const safePatternMissing = patternMissing.filter(x => safeSet.has(x));
+
+  // If opponents are NOT in immediate danger (minOpMissing >= 2) and we have room,
+  // pace the 2-line completion organically over ~16-24 calls mixed with random BINGO balls!
+  const dangerUrgent =
     minOpMissing <= 1 ||
     safePool.length < pool.length ||
-    pool.length <= 20;
+    pool.length <= 22;
 
-  if (instantTargetWins.length > 0 && allowFinishNow) {
-    return pickLowestDanger(instantTargetWins);
+  const canFinishNow = called.length >= 16 || dangerUrgent;
+
+  // 1. If committed 2-line pattern only needs 1 final ball:
+  if (patternMissing.length === 1) {
+    const finalBall = patternMissing[0];
+    if (safeSet.has(finalBall) && canFinishNow) {
+      return finalBall;
+    }
+    // Hold final winning ball briefly until natural call length (>= 16) or opponent pressure
+    const neutralHold = safePool.filter(n => n !== finalBall && !targetCornerFinisher.has(n));
+    if (neutralHold.length > 0 && !dangerUrgent) {
+      return pickRandomSafe(neutralHold);
+    }
+    if (safeSet.has(finalBall)) return finalBall;
   }
 
-  // Evaluate target lines to advance the cleanest, safest line toward victory
-  let bestLine: { missing: number[]; missingSet: Set<number> } | null = null;
-  let bestLineScore = Infinity;
-
-  for (const tl of targetLines) {
-    const safeMissing = tl.missing.filter(x => safeSet.has(x));
-    if (safeMissing.length === 0) continue;
-
-    // If holding off before call #11, avoid picking a 1-away line unless no multi-missing line exists
-    if (!allowFinishNow && tl.missing.length === 1) continue;
-
-    const allSafe = safeMissing.length === tl.missing.length;
-    let dangerSum = 0;
-    for (const x of tl.missing) {
-      dangerSum += (opOneAwayHits.get(x) || 0) * 100 + (opTwoAwayHits.get(x) || 0) * 5;
-    }
-
-    const score =
-      (allSafe ? 0 : 100_000) +
-      tl.missing.length * 10_000 +
-      dangerSum;
-
-    if (score < bestLineScore) {
-      bestLineScore = score;
-      bestLine = tl;
+  // 2. While building the 2-line pattern organically (no immediate danger):
+  // Mix random safe neutral balls (~50% early, ~25% mid-game) with random pattern numbers
+  const neutralSafe = safePool.filter(n => !committedEntry!.missingSet.has(n));
+  if (!dangerUrgent && neutralSafe.length >= 6 && safePatternMissing.length >= 2) {
+    const neutralChance = called.length < 8 ? 0.55 : called.length < 15 ? 0.40 : 0.15;
+    if (Math.random() < neutralChance) {
+      // Pick randomly among low-danger neutral safe balls across the board
+      const lowDangerNeutral = neutralSafe.filter(n => (opOneAwayHits.get(n) || 0) === 0);
+      const poolChoice = lowDangerNeutral.length > 0 ? lowDangerNeutral : neutralSafe;
+      return poolChoice[Math.floor(Math.random() * poolChoice.length)];
     }
   }
 
-  // Early-game organic pacing: when opponents are still >= 3 away and early (< 10 balls),
-  // occasionally call a harmless non-target safe ball so wins look completely natural.
-  if (
-    called.length < 10 &&
-    minOpMissing >= 3 &&
-    safePool.length > 15 &&
-    bestLine &&
-    bestLine.missing.length >= 2 &&
-    Math.random() < 0.35
-  ) {
-    const neutralSafe = safePool.filter(n => !bestLine!.missingSet.has(n));
-    if (neutralSafe.length > 0) {
-      return pickLowestDanger(neutralSafe);
+  // 3. Pick a ball from the committed 2-line pattern (random among safe pattern balls when safe)
+  if (safePatternMissing.length > 0) {
+    const nonCornerPattern = safePatternMissing.filter(n => !targetCornerFinisher.has(n));
+    const patChoices = nonCornerPattern.length > 0 ? nonCornerPattern : safePatternMissing;
+
+    if (!dangerUrgent && patChoices.length > 1) {
+      // Random selection among safe pattern cells so balls don't fill top-to-bottom predictably
+      const safePat = patChoices.filter(n => (opOneAwayHits.get(n) || 0) === 0);
+      const finalChoices = safePat.length > 0 ? safePat : patChoices;
+      return finalChoices[Math.floor(Math.random() * finalChoices.length)];
     }
+    return pickRandomSafe(patChoices);
   }
 
-  if (bestLine) {
-    const candidates = bestLine.missing.filter(x => safeSet.has(x));
-    if (candidates.length > 0) {
-      return pickLowestDanger(candidates);
-    }
-  }
-
-  // If only instantTargetWins exist (blocked solely by early-call hold) and no other line was picked,
-  // pick a safe neutral ball to bridge to ball #11 without letting any opponent get close.
-  const neutralHold = safePool.filter(n => !instantTargetWins.includes(n));
-  if (neutralHold.length > 0) {
-    return pickLowestDanger(neutralHold);
-  }
-
-  return pickLowestDanger(safePool);
+  return pickRandomSafe(safePool);
 }
 
