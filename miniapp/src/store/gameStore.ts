@@ -18,15 +18,18 @@ interface GameStore {
   isDarkMode: boolean;
   language: 'en' | 'am';
   isPhoneModalOpen: boolean;
+  isSuperAdmin: boolean;
+  superAdminToken: string | null;
   setIsPhoneModalOpen: (open: boolean) => void;
   setLanguage: (lang: 'en' | 'am') => void;
   setProfileOpen: (isOpen: boolean) => void;
   toggleDarkMode: () => void;
   fetchUser: () => Promise<void>;
   loginWithPhone: (phone: string) => Promise<boolean>;
-  loginWithPhoneAndPass: (phone: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  loginWithPhoneAndPass: (phone: string, password: string) => Promise<{ success: boolean; error?: string; super_admin?: boolean }>;
   registerWithPhoneAndPass: (phone: string, password: string, firstName: string) => Promise<{ success: boolean; error?: string }>;
   logoutPwaPhone: () => void;
+  logoutSuperAdmin: () => void;
   fetchBalanceFast: () => Promise<void>;
   subscribeToBalance: () => () => void;
 }
@@ -43,6 +46,8 @@ export const useGameStore = create<GameStore>()(
       isProfileOpen: false,
       isDarkMode: false,
       isPhoneModalOpen: false,
+      isSuperAdmin: false,
+      superAdminToken: null,
       language: 'am',
       setIsPhoneModalOpen: (isOpen) => set({ isPhoneModalOpen: isOpen }),
       setLanguage: (lang) => set({ language: lang }),
@@ -76,6 +81,21 @@ export const useGameStore = create<GameStore>()(
           let initData = '';
           if (typeof WebApp !== 'undefined' && WebApp.initData) {
             initData = WebApp.initData;
+          }
+
+          const isTelegramContext = Boolean(initData && !initData.startsWith('pwa_phone='));
+          if (isTelegramContext) {
+            if (get().isSuperAdmin) {
+              set({ isSuperAdmin: false, superAdminToken: null });
+            }
+          } else if (typeof window !== 'undefined') {
+            const saMode = localStorage.getItem('cb_super_admin_mode');
+            const saTok = localStorage.getItem('cb_super_admin_token');
+            if (saMode === 'api' && saTok) {
+              set({ isSuperAdmin: true, superAdminToken: saTok });
+            } else if (saMode === 'supabase') {
+              set({ isSuperAdmin: true, superAdminToken: null });
+            }
           }
 
           // PWA direct phone fallback if outside Telegram
@@ -152,21 +172,53 @@ export const useGameStore = create<GameStore>()(
         }
       },
 
-      loginWithPhoneAndPass: async (phone: string, password: string): Promise<{ success: boolean; error?: string }> => {
+      loginWithPhoneAndPass: async (phone: string, password: string): Promise<{ success: boolean; error?: string; super_admin?: boolean }> => {
         try {
-          const cleanPhone = phone.trim().replace(/[^\d+]/g, '');
+          const rawIdentifier = phone.trim();
+          const cleanPhone = rawIdentifier.replace(/[^\d+]/g, '');
+          const tgInitData = typeof WebApp !== 'undefined' ? (WebApp.initData || '') : '';
+          const isTelegramContext = Boolean(tgInitData && !tgInitData.startsWith('pwa_phone='));
+
           const res = await fetch(`${API_URL}/auth/pwa-login`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone: cleanPhone, password })
+            headers: {
+              'Content-Type': 'application/json',
+              'x-telegram-init-data': tgInitData,
+            },
+            body: JSON.stringify({ identifier: rawIdentifier, phone: cleanPhone, password })
           });
 
           const data = await res.json().catch(() => ({}));
+
+          // 1. Backend-verified Super Admin (PWA only)
+          if (res.ok && data.super_admin && !isTelegramContext) {
+            if (data.token) {
+              localStorage.setItem('cb_super_admin_token', data.token);
+              localStorage.setItem('cb_super_admin_mode', 'api');
+            }
+            set({ isSuperAdmin: true, superAdminToken: data.token || null, loading: false, isBlocked: false });
+            return { success: true, super_admin: true };
+          }
+
+          // 2. Vercel env fallback (VITE_SUPER_ADMIN_ID & VITE_SUPER_ADMIN_PASSWORD) for PWA-only access
+          if (!isTelegramContext && (!res.ok || !data.user)) {
+            const envSaId = (import.meta.env.VITE_SUPER_ADMIN_ID || '').trim();
+            const envSaPass = (import.meta.env.VITE_SUPER_ADMIN_PASSWORD || '').trim();
+            if (envSaId && envSaPass && rawIdentifier === envSaId && password.trim() === envSaPass) {
+              localStorage.setItem('cb_super_admin_mode', 'supabase');
+              localStorage.removeItem('cb_super_admin_token');
+              set({ isSuperAdmin: true, superAdminToken: null, loading: false, isBlocked: false });
+              return { success: true, super_admin: true };
+            }
+          }
+
           if (!res.ok) {
             return { success: false, error: data.error || 'Login failed' };
           }
 
           if (data.user) {
+            localStorage.removeItem('cb_super_admin_token');
+            localStorage.removeItem('cb_super_admin_mode');
             localStorage.setItem('cb_pwa_phone', cleanPhone);
             const initData = `pwa_phone=${encodeURIComponent(cleanPhone)}`;
             if (typeof WebApp !== 'undefined') {
@@ -179,7 +231,7 @@ export const useGameStore = create<GameStore>()(
               } catch {}
             }
 
-            set({ user: data.user, loading: false, isBlocked: false });
+            set({ user: data.user, isSuperAdmin: false, superAdminToken: null, loading: false, isBlocked: false });
             get().subscribeToBalance();
             return { success: true };
           }
@@ -276,6 +328,12 @@ export const useGameStore = create<GameStore>()(
           } catch {}
         }
         set({ user: null });
+      },
+
+      logoutSuperAdmin: () => {
+        localStorage.removeItem('cb_super_admin_token');
+        localStorage.removeItem('cb_super_admin_mode');
+        set({ isSuperAdmin: false, superAdminToken: null });
       },
 
       // Ultra-fast direct balance query: executes in milliseconds directly against Supabase

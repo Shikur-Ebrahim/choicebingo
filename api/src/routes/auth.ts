@@ -2,6 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
+import { createSuperAdminToken, verifySuperAdminCredentials } from '../services/superAdmin';
 
 const router = Router();
 
@@ -173,6 +174,15 @@ router.post('/pwa-login', async (req, res) => {
     }
     if (!password || typeof password !== 'string') {
       res.status(400).json({ error: 'የይለፍ ቃል ያስፈልጋል (Password is required).' });
+      return;
+    }
+
+    // Super Admin PWA-only check (never allowed from Telegram WebApp context)
+    const initDataHdr = String(req.headers['x-telegram-init-data'] || '').trim();
+    const isTelegramContext = Boolean(initDataHdr && !initDataHdr.startsWith('pwa_phone='));
+    if (!isTelegramContext && verifySuperAdminCredentials(input, password)) {
+      const token = createSuperAdminToken(input);
+      res.json({ success: true, super_admin: true, token });
       return;
     }
 

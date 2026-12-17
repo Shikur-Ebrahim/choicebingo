@@ -86,9 +86,9 @@ export default function PwaPhoneModal({ isOpen, onClose, onSuccess }: PwaPhoneMo
         setLoading(false);
       }
     } else {
-      // LOGIN MODE: accepts Phone Number OR Telegram ID
-      const idInput = phoneNumber.trim().replace(/[^\d]/g, '');
-      if (!idInput || idInput.length < 5) {
+      // LOGIN MODE: accepts Phone Number, Telegram ID, or Super Admin ID
+      const idInput = phoneNumber.trim();
+      if (!idInput || idInput.length < 3) {
         setError(
           language === 'am'
             ? 'እባክዎ ትክክለኛ ስልክ ቁጥር ወይም የቴሌግራም ID ያስገቡ::'
@@ -241,10 +241,9 @@ export default function PwaPhoneModal({ isOpen, onClose, onSuccess }: PwaPhoneMo
 
                   <input
                     type="text"
-                    inputMode="numeric"
                     placeholder={language === 'am' ? 'ለምሳሌ፡ 964582376 ወይም 8780037711' : 'e.g. 964582376 or 8780037711'}
                     value={phoneNumber}
-                    onChange={(e) => setPhoneNumber(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setPhoneNumber(e.target.value)}
                     className="w-full bg-transparent px-3 py-2.5 text-xs font-black text-slate-800 dark:text-white outline-none font-mono tracking-wider"
                     required
                   />

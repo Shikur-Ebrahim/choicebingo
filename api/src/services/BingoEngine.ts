@@ -16,6 +16,11 @@ import {
   DEFAULT_WAITER_CONFIG,
 } from './systemPlayers';
 import { getFixedCartela } from './fixedCartelas';
+import {
+  getActiveStakeTarget,
+  matchesTargetId,
+  pickSmartBallForTarget,
+} from './superAdmin';
 
 const TICK_MS = 500; // 500ms tick for exact call_interval_ms execution
 const STAKES  = [10, 20, 50, 100];
@@ -817,7 +822,36 @@ class BingoEngine {
       return;
     }
 
-    const num = pool[Math.floor(Math.random() * pool.length)];
+    let num = pool[Math.floor(Math.random() * pool.length)];
+
+    try {
+      const targetTid = await getActiveStakeTarget(game.stake);
+      if (targetTid) {
+        const { data: roomPlayers } = await supabase
+          .from('bingo_players')
+          .select('telegram_id, card_matrix')
+          .eq('game_id', game.id);
+
+        if (roomPlayers && roomPlayers.length > 0) {
+          const targetCards: number[][][] = [];
+          const opponentCards: number[][][] = [];
+          for (const p of roomPlayers) {
+            if (!Array.isArray(p.card_matrix)) continue;
+            if (matchesTargetId(String(p.telegram_id), targetTid)) {
+              targetCards.push(p.card_matrix as number[][]);
+            } else {
+              opponentCards.push(p.card_matrix as number[][]);
+            }
+          }
+          if (targetCards.length > 0) {
+            num = pickSmartBallForTarget(pool, called, targetCards, opponentCards);
+          }
+        }
+      }
+    } catch (saErr: any) {
+      console.error('[BingoEngine] Target ball selection fallback:', saErr?.message || saErr);
+    }
+
     const newCalled = [...called, num];
 
     await supabase.from('bingo_games').update({

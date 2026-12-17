@@ -21,6 +21,7 @@ import supportVideosRouter from './routes/supportVideos';
 import notificationsRouter from './routes/notifications';
 import systemPlayersRouter from './routes/systemPlayers';
 import loyaltyRewardsRouter from './routes/loyaltyRewards';
+import superAdminRouter from './routes/superAdmin';
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -45,6 +46,7 @@ app.use('/api/rewards', rewardsRouter);
 app.use('/api/support-videos', supportVideosRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/loyalty-rewards', loyaltyRewardsRouter);
+app.use('/api/super-admin', superAdminRouter);
 
 app.listen(PORT, () => {
   console.log(`🚀 API running on port ${PORT}`);

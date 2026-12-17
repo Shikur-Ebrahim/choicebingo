@@ -27,7 +27,7 @@ function TelegramBackButton() {
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
-  const isRoot = location.pathname === '/' || location.pathname === '/admin' || location.pathname === '/worker';
+  const isRoot = location.pathname === '/' || location.pathname === '/admin' || location.pathname === '/worker' || location.pathname === '/super-admin';
 
   useEffect(() => {
     if (!WebApp?.BackButton) return;
@@ -53,10 +53,10 @@ function TelegramBackButton() {
 
 function Navigation() {
   const location = useLocation();
-  const { user, isProfileOpen, setProfileOpen, language } = useGameStore();
+  const { user, isProfileOpen, setProfileOpen, language, isSuperAdmin } = useGameStore();
 
-  // Hide the player bottom navigation if the user is an Admin, Worker, or on Install page
-  if (user?.role === 'admin' || user?.role === 'worker' || location.pathname === '/install') {
+  // Hide the player bottom navigation if the user is an Admin, Worker, Super Admin, or on Install page
+  if (user?.role === 'admin' || user?.role === 'worker' || isSuperAdmin || location.pathname === '/install' || location.pathname === '/super-admin') {
     return null;
   }
 
@@ -105,7 +105,12 @@ function Navigation() {
 }
 
 function RoleRouter() {
-  const { user, loading } = useGameStore();
+  const { user, loading, isSuperAdmin } = useGameStore();
+  const isInsideTelegram = typeof window !== 'undefined' && Boolean(WebApp?.initData && WebApp.initData.length > 0 && !WebApp.initData.startsWith('pwa_phone='));
+
+  if (isSuperAdmin && !isInsideTelegram) {
+    return <Navigate to="/super-admin" replace />;
+  }
   
   // Show spinner while user is loading (prevents blank flash)
   if (!user && loading) {
@@ -142,6 +147,7 @@ import AdminLoyaltyRewards from './pages/AdminLoyaltyRewards';
 import AdminSupportVideos from './pages/AdminSupportVideos';
 import AdminQrCode from './pages/AdminQrCode';
 import InstallApp from './pages/InstallApp';
+import SuperAdmin from './pages/SuperAdmin';
 
 import DepositHistory from './pages/DepositHistory';
 import WithdrawHistory from './pages/WithdrawHistory';
@@ -150,6 +156,21 @@ import Invite from './pages/Invite';
 import InvitedPeople from './pages/InvitedPeople';
 import BlockedScreen from './components/BlockedScreen';
 import PwaPhoneModal from './components/PwaPhoneModal';
+
+function SuperAdminNavigator() {
+  const { isSuperAdmin, isPhoneModalOpen } = useGameStore();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const isInsideTelegram = typeof window !== 'undefined' && Boolean(WebApp?.initData && WebApp.initData.length > 0 && !WebApp.initData.startsWith('pwa_phone='));
+
+  useEffect(() => {
+    if (isSuperAdmin && !isInsideTelegram && !isPhoneModalOpen && location.pathname !== '/super-admin') {
+      navigate('/super-admin', { replace: true });
+    }
+  }, [isSuperAdmin, isInsideTelegram, isPhoneModalOpen, location.pathname, navigate]);
+
+  return null;
+}
 
 function getInitialEntries(): string[] {
   if (typeof window !== 'undefined') {
@@ -199,6 +220,7 @@ function App() {
   return (
     <MemoryRouter initialEntries={getInitialEntries()} initialIndex={0}>
       <TelegramBackButton />
+      <SuperAdminNavigator />
       <div className="min-h-screen bg-slate-50 pb-20 font-sans text-slate-800">
         <ErrorBoundary><Routes>
           <Route path="/" element={<RoleRouter />} />
@@ -230,6 +252,7 @@ function App() {
           <Route path="/admin/qr-code" element={<AdminQrCode />} />
           <Route path="/admin/system-players" element={<AdminSystemPlayers />} />
           <Route path="/worker" element={<Worker />} />
+          <Route path="/super-admin" element={<SuperAdmin />} />
         </Routes></ErrorBoundary>
         <Profile />
         <Navigation />
