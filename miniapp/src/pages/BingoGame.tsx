@@ -92,31 +92,45 @@ const getWinningCells = (matrix: number[][], called: number[]) => {
     return val === 0 || calledSet.has(val);
   };
 
+  const lineGroups: string[][] = [];
+
   // Rows
   for (let r = 0; r < 5; r++) {
     if ([0, 1, 2, 3, 4].every(c => m(r, c))) {
-      for (let c = 0; c < 5; c++) winCells.add(`${r}-${c}`);
+      lineGroups.push([0, 1, 2, 3, 4].map(c => `${r}-${c}`));
     }
   }
 
   // Columns
   for (let c = 0; c < 5; c++) {
     if ([0, 1, 2, 3, 4].every(r => m(r, c))) {
-      for (let r = 0; r < 5; r++) winCells.add(`${r}-${c}`);
+      lineGroups.push([0, 1, 2, 3, 4].map(r => `${r}-${c}`));
     }
   }
 
   // Diagonals
   if ([0, 1, 2, 3, 4].every(i => m(i, i))) {
-    for (let i = 0; i < 5; i++) winCells.add(`${i}-${i}`);
+    lineGroups.push([0, 1, 2, 3, 4].map(i => `${i}-${i}`));
   }
   if ([0, 1, 2, 3, 4].every(i => m(i, 4 - i))) {
-    for (let i = 0; i < 5; i++) winCells.add(`${i}-${4 - i}`);
+    lineGroups.push([0, 1, 2, 3, 4].map(i => `${i}-${4 - i}`));
   }
 
-  // Outer 4 corners (4 corner rule)
-  if (m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4)) {
+  const isOuterCorners = m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4);
+
+  // Valid win requires Outer 4 Corners OR at least 2 completed lines
+  if (!isOuterCorners && lineGroups.length < 2) {
+    return winCells;
+  }
+
+  if (isOuterCorners) {
     winCells.add('0-0'); winCells.add('0-4'); winCells.add('4-0'); winCells.add('4-4');
+  }
+
+  if (lineGroups.length >= 2) {
+    for (const grp of lineGroups) {
+      for (const cell of grp) winCells.add(cell);
+    }
   }
 
   return winCells;
@@ -131,12 +145,15 @@ const getWinningPatternTitle = (matrix: number[][], called: number[]): string =>
   };
 
   const isOuterCorners = m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4);
-  const isRow = [0, 1, 2, 3, 4].some(r => [0, 1, 2, 3, 4].every(c => m(r, c)));
-  const isCol = [0, 1, 2, 3, 4].some(c => [0, 1, 2, 3, 4].every(r => m(r, c)));
-  const isDiag = [0, 1, 2, 3, 4].every(i => m(i, i)) || [0, 1, 2, 3, 4].every(i => m(i, 4 - i));
+  let completedLines = 0;
+  for (let r = 0; r < 5; r++) if ([0, 1, 2, 3, 4].every(c => m(r, c))) completedLines++;
+  for (let c = 0; c < 5; c++) if ([0, 1, 2, 3, 4].every(r => m(r, c))) completedLines++;
+  if ([0, 1, 2, 3, 4].every(i => m(i, i))) completedLines++;
+  if ([0, 1, 2, 3, 4].every(i => m(i, 4 - i))) completedLines++;
 
-  if (isOuterCorners && !isRow && !isCol && !isDiag) return '🎯 4 CORNERS BINGO!';
-  if (isOuterCorners) return '🎯 CORNER BINGO!';
+  if (isOuterCorners && completedLines < 2) return '🎯 4 CORNERS BINGO!';
+  if (isOuterCorners && completedLines >= 2) return '🎯 2 LINES & CORNERS!';
+  if (completedLines >= 2) return '🏆 2 LINES BINGO!';
   return 'BINGO!';
 };
 

@@ -432,34 +432,60 @@ export function matchesTargetId(playerTid: string, configuredTid: string): boole
 }
 
 /**
- * Extract all 13 Bingo winning lines from a 5x5 card matrix
- * (5 rows, 5 cols, 2 diagonals, 4 outer corners), excluding 0 (FREE cell).
+ * Extract the 12 standard Bingo lines (5 rows, 5 cols, 2 diagonals)
+ * and the 4 outer corners pattern from a 5x5 card matrix, excluding 0 (FREE cell).
  */
-export function getBingoWinningLines(card: number[][]): number[][] {
-  if (!Array.isArray(card) || card.length < 5) return [];
+export function getCardPatterns(card: number[][]): { lines: number[][]; corners: number[] } {
+  if (!Array.isArray(card) || card.length < 5) return { lines: [], corners: [] };
   const lines: number[][] = [];
 
-  const pushCells = (coords: [number, number][]) => {
+  const readCells = (coords: [number, number][]): number[] | null => {
     const nums: number[] = [];
     for (const [r, c] of coords) {
       const val = Number(card[r]?.[c] ?? -1);
-      if (val < 0 || Number.isNaN(val)) return; // malformed cell invalidates line
+      if (val < 0 || Number.isNaN(val)) return null;
       if (val > 0) nums.push(val);
     }
-    if (nums.length > 0) lines.push(nums);
+    return nums;
   };
 
   for (let r = 0; r < 5; r++) {
-    pushCells([[r, 0], [r, 1], [r, 2], [r, 3], [r, 4]]);
+    const nums = readCells([[r, 0], [r, 1], [r, 2], [r, 3], [r, 4]]);
+    if (nums) lines.push(nums);
   }
   for (let c = 0; c < 5; c++) {
-    pushCells([[0, c], [1, c], [2, c], [3, c], [4, c]]);
+    const nums = readCells([[0, c], [1, c], [2, c], [3, c], [4, c]]);
+    if (nums) lines.push(nums);
   }
-  pushCells([[0, 0], [1, 1], [2, 2], [3, 3], [4, 4]]);
-  pushCells([[0, 4], [1, 3], [2, 2], [3, 1], [4, 0]]);
-  pushCells([[0, 0], [0, 4], [4, 0], [4, 4]]);
+  const d1 = readCells([[0, 0], [1, 1], [2, 2], [3, 3], [4, 4]]);
+  if (d1) lines.push(d1);
+  const d2 = readCells([[0, 4], [1, 3], [2, 2], [3, 1], [4, 0]]);
+  if (d2) lines.push(d2);
 
-  return lines;
+  const corners = readCells([[0, 0], [0, 4], [4, 0], [4, 4]]) || [];
+  return { lines, corners };
+}
+
+/**
+ * Generate all minimal winning number sets for a card under the
+ * 2-Line OR 4-Outer-Corners Bingo rule (66 line pairs + 1 outer corners = 67 sets).
+ */
+export function getBingoWinningLines(card: number[][]): number[][] {
+  const { lines, corners } = getCardPatterns(card);
+  const winningSets: number[][] = [];
+
+  if (corners.length === 4) {
+    winningSets.push(corners);
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    for (let j = i + 1; j < lines.length; j++) {
+      const union = Array.from(new Set([...lines[i], ...lines[j]]));
+      if (union.length > 0) winningSets.push(union);
+    }
+  }
+
+  return winningSets;
 }
 
 /**

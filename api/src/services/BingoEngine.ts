@@ -41,13 +41,18 @@ export function checkBingo(card: number[][], called: number[]): boolean {
     const val = Number(card[r]?.[c] ?? -1);
     return val === 0 || calledSet.has(val);
   };
-  for (let r = 0; r < 5; r++) if ([0,1,2,3,4].every(c => m(r,c))) return true;
-  for (let c = 0; c < 5; c++) if ([0,1,2,3,4].every(r => m(r,c))) return true;
-  if ([0,1,2,3,4].every(i => m(i,i))) return true;
-  if ([0,1,2,3,4].every(i => m(i,4-i))) return true;
-  // Outer 4 corners
+
+  // Outer 4 corners wins immediately
   if (m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4)) return true;
-  return false;
+
+  // Two-line rule: complete any 2 lines (rows, columns, or diagonals)
+  let completedLines = 0;
+  for (let r = 0; r < 5; r++) if ([0, 1, 2, 3, 4].every(c => m(r, c))) completedLines++;
+  for (let c = 0; c < 5; c++) if ([0, 1, 2, 3, 4].every(r => m(r, c))) completedLines++;
+  if ([0, 1, 2, 3, 4].every(i => m(i, i))) completedLines++;
+  if ([0, 1, 2, 3, 4].every(i => m(i, 4 - i))) completedLines++;
+
+  return completedLines >= 2;
 }
 
 // ── Player Play-Mode Registry (Auto vs Manual) ──────────────────────────────
