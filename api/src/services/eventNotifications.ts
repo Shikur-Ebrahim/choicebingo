@@ -2,7 +2,7 @@ import { supabase } from './supabase';
 
 export interface UserNotificationEvent {
   id: string;
-  type: 'refund' | 'transfer';
+  type: 'refund' | 'transfer' | 'reward';
   title: string;
   title_am?: string;
   message: string;

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
+import { onUserWithdrawalRequested } from '../services/inviterCommissions';
 
 const router = Router();
 
@@ -105,6 +106,11 @@ router.post('/request', async (req: AuthRequest, res) => {
     await supabase.from('users').update({ main_balance: user.main_balance }).eq('telegram_id', telegramId);
     res.status(500).json({ error: insertErr.message });
     return;
+  }
+
+  // Freeze any pending inviter commission entries awaiting 70% play until withdrawal is resolved
+  if (withdrawal?.id) {
+    await onUserWithdrawalRequested(telegramId, withdrawal.id);
   }
 
   // 5. Notify workers via Telegram

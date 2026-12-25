@@ -24,6 +24,7 @@ import {
   recordSuperAdminWin,
   clearGameSteerDecision,
 } from './superAdmin';
+import { onUserStakePlayed } from './inviterCommissions';
 
 const TICK_MS = 500; // 500ms tick for exact call_interval_ms execution
 const STAKES  = [10, 20, 50, 100];
@@ -316,10 +317,12 @@ class BingoEngine {
         if (u) {
           const currentTotalGames = Number(u.total_games || 0);
           const currentTotalStake = Number(u.total_stake || 0);
+          const nextTotalStake = Number((currentTotalStake + userStake).toFixed(2));
           await supabase.from('users').update({
             total_games: currentTotalGames + 1,
-            total_stake: Number((currentTotalStake + userStake).toFixed(2)),
+            total_stake: nextTotalStake,
           }).eq('telegram_id', telegramId);
+          await onUserStakePlayed(telegramId, nextTotalStake);
         }
       }
     } catch (e: any) {

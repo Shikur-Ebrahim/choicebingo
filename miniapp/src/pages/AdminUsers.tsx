@@ -18,7 +18,10 @@ import {
   Plus,
   Ban,
   Check,
-  Lock
+  Lock,
+  ChevronDown,
+  ChevronUp,
+  Sparkles
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
@@ -33,6 +36,7 @@ interface User {
   first_name: string;
   role: string;
   status: string;
+  permissions?: Record<string, any>;
   main_balance: number;
   bonus_balance: number;
   total_wins: number;
@@ -44,6 +48,45 @@ interface User {
   created_at: string;
 }
 
+interface InviterDepositItem {
+  deposit_id: string;
+  amount: number;
+  commission_amount: number;
+  required_play_amount: number;
+  played_amount: number;
+  play_percent: number;
+  status: string;
+  created_at: string;
+}
+
+interface InviterInvitedItem {
+  telegram_id: string;
+  first_name: string;
+  username: string;
+  joined_at: string;
+  total_games: number;
+  total_stake: number;
+  has_deposited: boolean;
+  deposit_count: number;
+  total_deposited: number;
+  reward_earned: number;
+  pending_reward: number;
+  voided_reward: number;
+  deposits: InviterDepositItem[];
+}
+
+interface InviterSummaryData {
+  is_inviter: boolean;
+  inviter_wallet: 'bonus_balance' | 'main_balance';
+  total_invited: number;
+  deposited_count: number;
+  total_deposited: number;
+  total_earned: number;
+  total_pending: number;
+  total_voided: number;
+  invited: InviterInvitedItem[];
+}
+
 interface UserDetail extends User {
   deposits: any[];
   withdrawals: any[];
@@ -51,11 +94,12 @@ interface UserDetail extends User {
   totalWithdrawn: number;
 }
 
-type FilterType = 'all' | 'user' | 'worker' | 'admin' | 'inactive';
+type FilterType = 'all' | 'user' | 'inviter' | 'worker' | 'admin' | 'inactive';
 
 interface FilterCounts {
   all: number;
   user: number;
+  inviter: number;
   worker: number;
   admin: number;
   inactive: number;
@@ -91,7 +135,7 @@ export default function AdminUsers() {
 
   // Filter category state
   const [filter, setFilter] = useState<FilterType>('all');
-  const [counts, setCounts] = useState<FilterCounts>({ all: 0, user: 0, worker: 0, admin: 0, inactive: 0 });
+  const [counts, setCounts] = useState<FilterCounts>({ all: 0, user: 0, inviter: 0, worker: 0, admin: 0, inactive: 0 });
 
   // Balance adjust state
   const [adjField, setAdjField] = useState<'main_balance' | 'bonus_balance'>('main_balance');
@@ -99,9 +143,13 @@ export default function AdminUsers() {
   const [adjNote, setAdjNote] = useState('');
   const [adjSaving, setAdjSaving] = useState(false);
 
-  // Role change state
+  // Role & Inviter change state
   const [roleSaving, setRoleSaving] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
+  const [inviterSaving, setInviterSaving] = useState(false);
+  const [inviterSummary, setInviterSummary] = useState<InviterSummaryData | null>(null);
+  const [inviterLoading, setInviterLoading] = useState(false);
+  const [expandedInviteIds, setExpandedInviteIds] = useState<Set<string>>(new Set());
 
   const searchTimer = useRef<any>(null);
   const LIMIT = 20;
@@ -142,8 +190,13 @@ export default function AdminUsers() {
   const fetchDetail = async (telegramId: string) => {
     setDetailLoading(true);
     setSelected(null);
+    setInviterSummary(null);
+    setExpandedInviteIds(new Set());
     try {
-      const res = await fetch(`${API_URL}/admin/users/${telegramId}`, { headers: getHeaders() });
+      const [res, invRes] = await Promise.all([
+        fetch(`${API_URL}/admin/users/${telegramId}`, { headers: getHeaders() }),
+        fetch(`${API_URL}/admin/users/${telegramId}/inviter-summary`, { headers: getHeaders() }),
+      ]);
       if (res.ok) {
         const data = await res.json();
         setSelected(data.user ? { 
@@ -157,8 +210,43 @@ export default function AdminUsers() {
         setAdjAmount('');
         setAdjNote('');
       }
+      if (invRes.ok) {
+        setInviterSummary(await invRes.json());
+      }
     } catch (err) { console.error(err); }
     finally { setDetailLoading(false); }
+  };
+
+  const toggleInviter = async (isInviter: boolean, wallet?: 'bonus_balance' | 'main_balance') => {
+    if (!selected) return;
+    setInviterSaving(true);
+    try {
+      const targetWallet = wallet || inviterSummary?.inviter_wallet || selected.permissions?.inviter_wallet || 'bonus_balance';
+      const res = await fetch(`${API_URL}/admin/users/${selected.telegram_id}/inviter`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({ is_inviter: isInviter, inviter_wallet: targetWallet }),
+      });
+      const d = await res.json();
+      if (res.ok) {
+        showToast('success', isInviter ? 'User set as Official Inviter (10% every deposit)!' : 'Inviter status removed');
+        setSelected(prev => prev ? { ...prev, permissions: d.permissions } : prev);
+        setInviterSummary(prev => prev ? { ...prev, is_inviter: isInviter, inviter_wallet: targetWallet } : prev);
+        fetchUsers(search, 1, filter);
+      } else {
+        showToast('error', d.error || 'Failed to update inviter');
+      }
+    } catch { showToast('error', 'Network error'); }
+    finally { setInviterSaving(false); }
+  };
+
+  const toggleExpandedInvite = (tid: string) => {
+    setExpandedInviteIds(prev => {
+      const next = new Set(prev);
+      if (next.has(tid)) next.delete(tid);
+      else next.add(tid);
+      return next;
+    });
   };
 
   useEffect(() => { 
@@ -305,6 +393,7 @@ export default function AdminUsers() {
         {[
           { key: 'all' as FilterType, label: 'All', icon: null, count: counts.all },
           { key: 'user' as FilterType, label: 'Users', icon: '👤', count: counts.user },
+          { key: 'inviter' as FilterType, label: 'Inviters', icon: '🌟', count: counts.inviter },
           { key: 'worker' as FilterType, label: 'Workers', icon: '🔧', count: counts.worker },
           { key: 'admin' as FilterType, label: 'Admins', icon: '👑', count: counts.admin },
           { key: 'inactive' as FilterType, label: 'Blocked', icon: '🚫', count: counts.inactive },
@@ -394,6 +483,11 @@ export default function AdminUsers() {
                   <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${ROLE_COLORS[u.role] || ROLE_COLORS['user']}`}>
                     {u.role}
                   </span>
+                  {u.permissions?.is_inviter && (
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
+                      🌟 Inviter
+                    </span>
+                  )}
                   {isInactive && (
                     <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-600 text-white shadow-xs animate-pulse">
                       🚫 Blocked
@@ -647,6 +741,175 @@ export default function AdminUsers() {
                     ))}
                   </div>
                 </div>
+
+                {/* ─── INVITER SETUP & 10% COMMISSION TRACKER ─── */}
+                {(() => {
+                  const isInv = Boolean(inviterSummary?.is_inviter ?? selected.permissions?.is_inviter);
+                  const walletChoice = inviterSummary?.inviter_wallet || selected.permissions?.inviter_wallet || 'bonus_balance';
+                  return (
+                    <div className="bg-white border border-indigo-200/90 rounded-2xl p-3 mb-3 shadow-xs space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                            <Sparkles size={14} />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-black text-slate-800 leading-tight">
+                              🌟 Inviter Setup (10% Every Deposit)
+                            </p>
+                            <p className="text-[9px] text-slate-400 font-medium truncate">
+                              Earns 10% when invited friend plays ≥70%
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={inviterSaving}
+                          onClick={() => toggleInviter(!isInv)}
+                          className={`relative inline-flex h-6 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                            isInv ? 'bg-indigo-600' : 'bg-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                              isInv ? 'translate-x-7' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {/* Credit Wallet Selector */}
+                      {isInv && (
+                        <div className="bg-indigo-50/70 border border-indigo-100 rounded-xl p-2 space-y-1.5">
+                          <p className="text-[9.5px] font-black text-indigo-900">Reward Wallet Destination:</p>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {([
+                              { id: 'bonus_balance', label: '🎁 Bonus Balance' },
+                              { id: 'main_balance', label: '💰 Main Balance' },
+                            ] as const).map(w => (
+                              <button
+                                key={w.id}
+                                type="button"
+                                disabled={inviterSaving}
+                                onClick={() => toggleInviter(true, w.id)}
+                                className={`py-1.5 rounded-lg text-[10px] font-black border transition-all ${
+                                  walletChoice === w.id
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                    : 'bg-white text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {w.label}
+                              </button>
+                            ))}
+                          </div>
+                          <p className="text-[9px] text-indigo-700 leading-snug">
+                            Rule: 10% commission per deposit once referee plays ≥70% of that deposit. Direct withdrawal before 70% voids that deposit’s reward.
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Inviter Stats Overview */}
+                      {inviterSummary && (
+                        <div className="space-y-2 pt-1 border-t border-slate-100">
+                          <div className="grid grid-cols-4 gap-1.5 text-center">
+                            <div className="bg-slate-50 rounded-xl p-1.5 border border-slate-100">
+                              <p className="text-[8px] font-bold text-slate-400 uppercase">Invited</p>
+                              <p className="text-[11px] font-black text-slate-800">{inviterSummary.total_invited}</p>
+                            </div>
+                            <div className="bg-slate-50 rounded-xl p-1.5 border border-slate-100">
+                              <p className="text-[8px] font-bold text-slate-400 uppercase">Deposits</p>
+                              <p className="text-[11px] font-black text-blue-600">{fmt(inviterSummary.total_deposited)}</p>
+                            </div>
+                            <div className="bg-emerald-50 rounded-xl p-1.5 border border-emerald-100">
+                              <p className="text-[8px] font-bold text-emerald-700 uppercase">Earned</p>
+                              <p className="text-[11px] font-black text-emerald-600">+{fmt(inviterSummary.total_earned)}</p>
+                            </div>
+                            <div className="bg-amber-50 rounded-xl p-1.5 border border-amber-100">
+                              <p className="text-[8px] font-bold text-amber-700 uppercase">Pending</p>
+                              <p className="text-[11px] font-black text-amber-600">{fmt(inviterSummary.total_pending)}</p>
+                            </div>
+                          </div>
+
+                          {/* Collapsible Invited Users & Their Deposits */}
+                          {inviterSummary.invited.length > 0 && (
+                            <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
+                              <p className="text-[9.5px] font-black text-slate-500 uppercase tracking-wider">
+                                Invited Users ({inviterSummary.invited.length}) — Tap to expand deposits
+                              </p>
+                              {inviterSummary.invited.map(inv => {
+                                const isExp = expandedInviteIds.has(inv.telegram_id);
+                                return (
+                                  <div key={inv.telegram_id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/70">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleExpandedInvite(inv.telegram_id)}
+                                      className="w-full px-2.5 py-2 flex items-center justify-between text-left bg-white hover:bg-slate-50"
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="text-[11px] font-black text-slate-800 truncate">{inv.first_name}</span>
+                                          <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-50 text-indigo-700">
+                                            {inv.deposit_count} dep
+                                          </span>
+                                        </div>
+                                        <p className="text-[9px] text-slate-400 font-mono truncate">
+                                          ID {inv.telegram_id} · Dep {fmt(inv.total_deposited)} ETB
+                                        </p>
+                                      </div>
+
+                                      <div className="flex items-center gap-1.5 shrink-0 pl-2">
+                                        <div className="text-right">
+                                          <p className="text-[10.5px] font-black text-emerald-600">+{fmt(inv.reward_earned)} ETB</p>
+                                          {inv.pending_reward > 0 && (
+                                            <p className="text-[8.5px] font-bold text-amber-600">+{fmt(inv.pending_reward)} pend</p>
+                                          )}
+                                        </div>
+                                        {isExp ? <ChevronUp size={13} className="text-slate-400" /> : <ChevronDown size={13} className="text-slate-400" />}
+                                      </div>
+                                    </button>
+
+                                    {isExp && (
+                                      <div className="p-2 space-y-1.5 border-t border-slate-100 bg-slate-50">
+                                        {inv.deposits.length === 0 ? (
+                                          <p className="text-[9.5px] text-slate-400 text-center py-1">No approved deposits yet</p>
+                                        ) : (
+                                          inv.deposits.map((d, idx) => {
+                                            const depIdx = inv.deposits.length - idx;
+                                            const isCred = d.status === 'credited' || d.status === 'legacy_credited';
+                                            const isVoid = d.status === 'void_withdrawn';
+                                            return (
+                                              <div key={d.deposit_id} className="bg-white rounded-lg p-2 border border-slate-200/70 space-y-1">
+                                                <div className="flex items-center justify-between text-[10px]">
+                                                  <span className="font-black text-slate-700">
+                                                    Dep #{depIdx}: {fmt(d.amount)} ETB
+                                                  </span>
+                                                  <span className={`font-black ${isCred ? 'text-emerald-600' : isVoid ? 'text-rose-500 line-through' : 'text-amber-600'}`}>
+                                                    +{fmt(d.commission_amount)} ETB ({d.status === 'credited' ? 'Credited' : d.status === 'pending_play' ? `Play ${d.play_percent}%` : d.status === 'frozen_withdrawal' ? 'Frozen' : d.status === 'void_withdrawn' ? 'Void <70%' : d.status})
+                                                  </span>
+                                                </div>
+                                                <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
+                                                  <div
+                                                    className={`h-full ${isVoid ? 'bg-rose-400' : isCred ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                                                    style={{ width: `${Math.min(100, d.play_percent)}%` }}
+                                                  />
+                                                </div>
+                                              </div>
+                                            );
+                                          })
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* ─── RECENT TRANSACTIONS ─── */}
                 {(selected.deposits.length > 0 || selected.withdrawals.length > 0) && (

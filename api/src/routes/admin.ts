@@ -1,6 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
+import {
+  getInviterSummary,
+  onInvitedUserDepositApproved,
+  onUserWithdrawalApproved,
+  onUserWithdrawalRejected,
+} from '../services/inviterCommissions';
 
 const router = Router();
 
@@ -386,7 +392,7 @@ router.post('/deposits/:id/approve', async (req, res) => {
   // Fetch user record for the depositor
   const { data: depRecord, error: userFetchErr } = await supabase
     .from('users')
-    .select('main_balance, bonus_balance, inviter_id')
+    .select('main_balance, bonus_balance, inviter_id, total_stake')
     .eq('telegram_id', deposit.telegram_id)
     .single();
 
@@ -453,10 +459,23 @@ router.post('/deposits/:id/approve', async (req, res) => {
   let firstOrSecondBonus = 0;
   const bonusReasons: string[] = [];
 
+  let inviterProgramHandled = false;
+  if (depRecord && depRecord.inviter_id) {
+    const resInv = await onInvitedUserDepositApproved({
+      depositId: deposit.id,
+      depositorTelegramId: deposit.telegram_id,
+      depositAmount,
+      inviterId: depRecord.inviter_id,
+      currentDepositorTotalStake: Number(depRecord.total_stake || 0),
+      createdAt: deposit.created_at,
+    });
+    inviterProgramHandled = resInv.handledByInviterProgram;
+  }
+
   if (isFirstDeposit && firstDepositPct > 0) {
     firstOrSecondBonus = depositAmount * firstDepositPct;
     bonusReasons.push(`1st Deposit Bonus (${Number(firstOrSecondBonus).toLocaleString('en-US')} ETB)`);
-    if (depRecord && depRecord.inviter_id) {
+    if (!inviterProgramHandled && depRecord && depRecord.inviter_id) {
       inviterId = depRecord.inviter_id;
       inviterBonus = depositAmount * invitationPct;
     }
@@ -597,6 +616,9 @@ router.post('/withdrawals/:id/approve', async (req, res) => {
 
   await supabase.from('withdrawals').update({ status: 'approved', updated_at: new Date() }).eq('id', req.params.id);
 
+  // Void any pending inviter commissions where user withdrew before playing >= 70%
+  await onUserWithdrawalApproved(withdrawal.telegram_id, req.params.id);
+
   // Notify user
   try {
     const msg = `✅ *Withdrawal Approved!*\n\n💸 Amount: *${Number(withdrawal.amount).toLocaleString('en-US')} ETB* has been sent to your account.\n\n⏳ Funds will arrive within a few minutes.`;
@@ -624,6 +646,9 @@ router.delete('/withdrawals/:id/reject', async (req, res) => {
 
   // Mark status as rejected (keeps history and notifies user in notification center)
   await supabase.from('withdrawals').update({ status: 'rejected', updated_at: new Date() }).eq('id', req.params.id);
+
+  // Restore any frozen inviter commissions back to pending_play
+  await onUserWithdrawalRejected(withdrawal.telegram_id, req.params.id);
 
   // Notify user
   try {
@@ -805,14 +830,16 @@ router.get('/users', async (req, res) => {
 
   let query = supabase
     .from('users')
-    .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, total_wins, total_games, total_stake, invited_reward, created_at', { count: 'exact' })
+    .select('id, telegram_id, username, first_name, role, status, permissions, main_balance, bonus_balance, total_wins, total_games, total_stake, invited_reward, created_at', { count: 'exact' })
     .order('created_at', { ascending: false });
 
   if (search) {
     query = query.or(`username.ilike.%${search}%,first_name.ilike.%${search}%,telegram_id.eq.${search}`);
   }
 
-  if (role && role !== 'all') {
+  if (role === 'inviter') {
+    query = query.contains('permissions', { is_inviter: true });
+  } else if (role && role !== 'all') {
     query = query.eq('role', role);
   }
 
@@ -826,9 +853,10 @@ router.get('/users', async (req, res) => {
   if (error) { res.status(500).json({ error: error.message }); return; }
 
   // Fetch live counts for filter tabs
-  const [totalRes, userRes, workerRes, adminRes, inactiveRes] = await Promise.all([
+  const [totalRes, userRes, inviterRes, workerRes, adminRes, inactiveRes] = await Promise.all([
     supabase.from('users').select('*', { count: 'exact', head: true }),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'user'),
+    supabase.from('users').select('*', { count: 'exact', head: true }).contains('permissions', { is_inviter: true }),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'worker'),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'admin'),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('status', 'inactive'),
@@ -837,6 +865,7 @@ router.get('/users', async (req, res) => {
   const counts = {
     all: totalRes.count || 0,
     user: userRes.count || 0,
+    inviter: inviterRes.count || 0,
     worker: workerRes.count || 0,
     admin: adminRes.count || 0,
     inactive: inactiveRes.count || 0,
@@ -919,6 +948,43 @@ router.put('/users/:telegramId/status', async (req, res) => {
   const { error } = await supabase.from('users').update({ status }).eq('telegram_id', req.params.telegramId);
   if (error) { res.status(500).json({ error: error.message }); return; }
   res.json({ success: true });
+});
+
+router.put('/users/:telegramId/inviter', async (req, res) => {
+  const { is_inviter, inviter_wallet } = req.body;
+  const { data: user, error: fetchErr } = await supabase
+    .from('users')
+    .select('permissions')
+    .eq('telegram_id', req.params.telegramId)
+    .single();
+
+  if (fetchErr || !user) { res.status(404).json({ error: 'User not found' }); return; }
+
+  const prevPerms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
+  const nextWallet = inviter_wallet === 'main_balance' ? 'main_balance' : (prevPerms.inviter_wallet || 'bonus_balance');
+  const nextPerms = {
+    ...prevPerms,
+    is_inviter: Boolean(is_inviter),
+    inviter_wallet: nextWallet,
+    inviter_updated_at: new Date().toISOString(),
+  };
+
+  const { error } = await supabase
+    .from('users')
+    .update({ permissions: nextPerms })
+    .eq('telegram_id', req.params.telegramId);
+
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  res.json({ success: true, permissions: nextPerms });
+});
+
+router.get('/users/:telegramId/inviter-summary', async (req, res) => {
+  try {
+    const summary = await getInviterSummary(req.params.telegramId);
+    res.json(summary);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load inviter summary' });
+  }
 });
 
 // ─── WORKERS ───────────────────────────────────────────────────────────────────
