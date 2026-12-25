@@ -838,7 +838,7 @@ router.get('/users', async (req, res) => {
   }
 
   if (role === 'inviter') {
-    query = query.contains('permissions', { is_inviter: true });
+    query = query.or('role.eq.inviter,permissions.cs.{"is_inviter":true}');
   } else if (role && role !== 'all') {
     query = query.eq('role', role);
   }
@@ -856,7 +856,7 @@ router.get('/users', async (req, res) => {
   const [totalRes, userRes, inviterRes, workerRes, adminRes, inactiveRes] = await Promise.all([
     supabase.from('users').select('*', { count: 'exact', head: true }),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'user'),
-    supabase.from('users').select('*', { count: 'exact', head: true }).contains('permissions', { is_inviter: true }),
+    supabase.from('users').select('*', { count: 'exact', head: true }).or('role.eq.inviter,permissions.cs.{"is_inviter":true}'),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'worker'),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('role', 'admin'),
     supabase.from('users').select('*', { count: 'exact', head: true }).eq('status', 'inactive'),
@@ -936,10 +936,50 @@ router.put('/users/:telegramId/balance', async (req, res) => {
 
 router.put('/users/:telegramId/role', async (req, res) => {
   const { role } = req.body;
-  if (!['user', 'admin', 'worker'].includes(role)) { res.status(400).json({ error: 'Invalid role' }); return; }
-  const { error } = await supabase.from('users').update({ role }).eq('telegram_id', req.params.telegramId);
-  if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ success: true });
+  if (!['user', 'inviter', 'admin', 'worker'].includes(role)) {
+    res.status(400).json({ error: 'Invalid role' });
+    return;
+  }
+
+  const { data: user, error: fetchErr } = await supabase
+    .from('users')
+    .select('role, permissions')
+    .eq('telegram_id', req.params.telegramId)
+    .single();
+
+  if (fetchErr || !user) { res.status(404).json({ error: 'User not found' }); return; }
+
+  const prevPerms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
+  const nextPerms: Record<string, any> = { ...prevPerms };
+  if (role === 'inviter') {
+    nextPerms.is_inviter = true;
+    nextPerms.inviter_wallet = prevPerms.inviter_wallet || 'bonus_balance';
+    nextPerms.inviter_updated_at = new Date().toISOString();
+  } else if (role === 'user') {
+    nextPerms.is_inviter = false;
+  }
+
+  const { error } = await supabase
+    .from('users')
+    .update({ role, permissions: nextPerms })
+    .eq('telegram_id', req.params.telegramId);
+
+  if (error) {
+    // If users_role_check DB constraint does not yet include 'inviter', still enable via permissions & surface hint
+    if (role === 'inviter' && (error.code === '23514' || String(error.message).includes('users_role_check'))) {
+      const { error: permErr } = await supabase
+        .from('users')
+        .update({ permissions: nextPerms })
+        .eq('telegram_id', req.params.telegramId);
+      if (permErr) { res.status(500).json({ error: permErr.message }); return; }
+      res.json({ success: true, role: user.role, permissions: nextPerms, sql_migration_needed: true });
+      return;
+    }
+    res.status(500).json({ error: error.message });
+    return;
+  }
+
+  res.json({ success: true, role, permissions: nextPerms });
 });
 
 router.put('/users/:telegramId/status', async (req, res) => {
@@ -954,7 +994,7 @@ router.put('/users/:telegramId/inviter', async (req, res) => {
   const { is_inviter, inviter_wallet } = req.body;
   const { data: user, error: fetchErr } = await supabase
     .from('users')
-    .select('permissions')
+    .select('role, permissions')
     .eq('telegram_id', req.params.telegramId)
     .single();
 
@@ -969,13 +1009,29 @@ router.put('/users/:telegramId/inviter', async (req, res) => {
     inviter_updated_at: new Date().toISOString(),
   };
 
+  let targetRole = user.role;
+  if (Boolean(is_inviter) && user.role === 'user') targetRole = 'inviter';
+  else if (!Boolean(is_inviter) && user.role === 'inviter') targetRole = 'user';
+
   const { error } = await supabase
     .from('users')
-    .update({ permissions: nextPerms })
+    .update({ role: targetRole, permissions: nextPerms })
     .eq('telegram_id', req.params.telegramId);
 
-  if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ success: true, permissions: nextPerms });
+  if (error) {
+    if (error.code === '23514' || String(error.message).includes('users_role_check')) {
+      const { error: permErr } = await supabase
+        .from('users')
+        .update({ permissions: nextPerms })
+        .eq('telegram_id', req.params.telegramId);
+      if (permErr) { res.status(500).json({ error: permErr.message }); return; }
+      res.json({ success: true, role: user.role, permissions: nextPerms });
+      return;
+    }
+    res.status(500).json({ error: error.message });
+    return;
+  }
+  res.json({ success: true, role: targetRole, permissions: nextPerms });
 });
 
 router.get('/users/:telegramId/inviter-summary', async (req, res) => {

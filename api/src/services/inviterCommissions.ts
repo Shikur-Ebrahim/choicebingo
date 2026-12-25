@@ -83,7 +83,7 @@ function ledgerKey(telegramId: string): string {
 }
 
 export function isUserInviter(user: any): boolean {
-  return Boolean(user?.permissions && user.permissions.is_inviter === true);
+  return user?.role === 'inviter' || Boolean(user?.permissions && user.permissions.is_inviter === true);
 }
 
 export function getInviterRewardWallet(user: any): 'bonus_balance' | 'main_balance' {
@@ -275,7 +275,7 @@ export async function onInvitedUserDepositApproved(params: {
 
   const { data: inviter } = await supabase
     .from('users')
-    .select('telegram_id, permissions')
+    .select('telegram_id, role, permissions')
     .eq('telegram_id', inviterId)
     .maybeSingle();
 
@@ -470,7 +470,7 @@ export async function onUserWithdrawalRejected(telegramId: string, withdrawalId:
 export async function getInviterSummary(inviterTelegramId: string): Promise<InviterSummary> {
   const { data: inviterUser } = await supabase
     .from('users')
-    .select('telegram_id, permissions, invited_reward')
+    .select('telegram_id, role, permissions, invited_reward')
     .eq('telegram_id', inviterTelegramId)
     .maybeSingle();
 

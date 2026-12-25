@@ -5,7 +5,7 @@ export interface User {
   first_name: string;
   main_balance: number;
   bonus_balance: number;
-  role: 'admin' | 'worker' | 'user';
+  role: 'admin' | 'worker' | 'inviter' | 'user';
   status?: 'active' | 'inactive' | string;
   permissions?: Record<string, boolean>;
   total_games?: number;

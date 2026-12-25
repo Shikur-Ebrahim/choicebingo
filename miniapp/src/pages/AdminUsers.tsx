@@ -108,6 +108,7 @@ interface FilterCounts {
 const ROLE_COLORS: Record<string, string> = {
   admin: 'bg-rose-100 text-rose-700',
   worker: 'bg-orange-100 text-orange-700',
+  inviter: 'bg-indigo-100 text-indigo-700',
   user: 'bg-slate-100 text-slate-600',
 };
 
@@ -230,7 +231,7 @@ export default function AdminUsers() {
       const d = await res.json();
       if (res.ok) {
         showToast('success', isInviter ? 'User set as Official Inviter (10% every deposit)!' : 'Inviter status removed');
-        setSelected(prev => prev ? { ...prev, permissions: d.permissions } : prev);
+        setSelected(prev => prev ? { ...prev, role: d.role || prev.role, permissions: d.permissions } : prev);
         setInviterSummary(prev => prev ? { ...prev, is_inviter: isInviter, inviter_wallet: targetWallet } : prev);
         fetchUsers(search, 1, filter);
       } else {
@@ -312,8 +313,16 @@ export default function AdminUsers() {
       });
       const d = await res.json();
       if (res.ok) {
-        showToast('success', `Role changed to ${role}`);
-        setSelected(prev => prev ? { ...prev, role } : prev);
+        const appliedRole = d.role || role;
+        showToast('success', d.sql_migration_needed
+          ? 'Inviter enabled! Run the SQL constraint update in Supabase to persist role="inviter".'
+          : `Role changed to ${appliedRole}`);
+        setSelected(prev => prev ? { ...prev, role: appliedRole, permissions: d.permissions || prev.permissions } : prev);
+        if (role === 'inviter') {
+          setInviterSummary(prev => prev ? { ...prev, is_inviter: true } : prev);
+        } else if (role === 'user') {
+          setInviterSummary(prev => prev ? { ...prev, is_inviter: false } : prev);
+        }
         fetchUsers(search, 1, filter);
       } else {
         showToast('error', d.error || 'Failed');
@@ -483,7 +492,7 @@ export default function AdminUsers() {
                   <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${ROLE_COLORS[u.role] || ROLE_COLORS['user']}`}>
                     {u.role}
                   </span>
-                  {u.permissions?.is_inviter && (
+                  {u.permissions?.is_inviter && u.role !== 'inviter' && (
                     <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
                       🌟 Inviter
                     </span>
@@ -728,17 +737,26 @@ export default function AdminUsers() {
                 {/* ─── CHANGE ROLE ─── */}
                 <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3 shadow-xs">
                   <p className="text-[11px] font-black text-slate-700 mb-2">🛡️ Change Role</p>
-                  <div className="flex space-x-1.5">
-                    {['user', 'worker', 'admin'].map(r => (
-                      <button 
-                        key={r} 
-                        onClick={() => changeRole(r)} 
-                        disabled={roleSaving || selected.role === r}
-                        className={`flex-1 py-2 rounded-xl text-[10px] font-black border transition-all disabled:opacity-50 ${selected.role === r ? 'bg-slate-900 text-white border-slate-900 shadow-xs' : 'bg-white text-slate-600 border-slate-200 active:scale-95'}`}
-                      >
-                        {r === 'admin' ? '👑 Admin' : r === 'worker' ? '🔧 Worker' : '👤 User'}
-                      </button>
-                    ))}
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {['user', 'inviter', 'worker', 'admin'].map(r => {
+                      const isCurrent = selected.role === r || (r === 'inviter' && Boolean(selected.permissions?.is_inviter) && selected.role === 'user');
+                      return (
+                        <button 
+                          key={r} 
+                          onClick={() => changeRole(r)} 
+                          disabled={roleSaving || (selected.role === r && (r !== 'user' || !selected.permissions?.is_inviter))}
+                          className={`py-2 px-1 rounded-xl text-[10px] font-black border transition-all disabled:opacity-50 ${
+                            isCurrent
+                              ? r === 'inviter'
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                : 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                              : 'bg-white text-slate-600 border-slate-200 active:scale-95'
+                          }`}
+                        >
+                          {r === 'admin' ? '👑 Admin' : r === 'worker' ? '🔧 Worker' : r === 'inviter' ? '🌟 Inviter' : '👤 User'}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
