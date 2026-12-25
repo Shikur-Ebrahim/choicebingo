@@ -222,7 +222,7 @@ export default function AdminUsers() {
     if (!selected) return;
     setInviterSaving(true);
     try {
-      const targetWallet = wallet || inviterSummary?.inviter_wallet || selected.permissions?.inviter_wallet || 'bonus_balance';
+      const targetWallet = wallet || inviterSummary?.inviter_wallet || selected.permissions?.inviter_wallet || 'main_balance';
       const res = await fetch(`${API_URL}/admin/users/${selected.telegram_id}/inviter`, {
         method: 'PUT',
         headers: getHeaders(),
@@ -319,7 +319,7 @@ export default function AdminUsers() {
           : `Role changed to ${appliedRole}`);
         setSelected(prev => prev ? { ...prev, role: appliedRole, permissions: d.permissions || prev.permissions } : prev);
         if (role === 'inviter') {
-          setInviterSummary(prev => prev ? { ...prev, is_inviter: true } : prev);
+          setInviterSummary(prev => prev ? { ...prev, is_inviter: true, inviter_wallet: d.permissions?.inviter_wallet || 'main_balance' } : prev);
         } else if (role === 'user') {
           setInviterSummary(prev => prev ? { ...prev, is_inviter: false } : prev);
         }
@@ -763,7 +763,7 @@ export default function AdminUsers() {
                 {/* ─── INVITER SETUP & 10% COMMISSION TRACKER ─── */}
                 {(() => {
                   const isInv = Boolean(inviterSummary?.is_inviter ?? selected.permissions?.is_inviter);
-                  const walletChoice = inviterSummary?.inviter_wallet || selected.permissions?.inviter_wallet || 'bonus_balance';
+                  const walletChoice = inviterSummary?.inviter_wallet || selected.permissions?.inviter_wallet || 'main_balance';
                   return (
                     <div className="bg-white border border-indigo-200/90 rounded-2xl p-3 mb-3 shadow-xs space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -803,8 +803,8 @@ export default function AdminUsers() {
                           <p className="text-[9.5px] font-black text-indigo-900">Reward Wallet Destination:</p>
                           <div className="grid grid-cols-2 gap-1.5">
                             {([
-                              { id: 'bonus_balance', label: '🎁 Bonus Balance' },
                               { id: 'main_balance', label: '💰 Main Balance' },
+                              { id: 'bonus_balance', label: '🎁 Bonus Balance' },
                             ] as const).map(w => (
                               <button
                                 key={w.id}

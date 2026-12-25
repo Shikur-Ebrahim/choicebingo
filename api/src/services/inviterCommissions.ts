@@ -87,7 +87,7 @@ export function isUserInviter(user: any): boolean {
 }
 
 export function getInviterRewardWallet(user: any): 'bonus_balance' | 'main_balance' {
-  return user?.permissions?.inviter_wallet === 'main_balance' ? 'main_balance' : 'bonus_balance';
+  return user?.permissions?.inviter_wallet === 'bonus_balance' ? 'bonus_balance' : 'main_balance';
 }
 
 export async function loadUserInviterLedger(telegramId: string): Promise<UserInviterLedger | null> {

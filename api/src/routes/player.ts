@@ -1,10 +1,31 @@
 import { Router } from 'express';
+import crypto from 'crypto';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
 import { recordUserEvent } from '../services/eventNotifications';
-import { getInviterSummary } from '../services/inviterCommissions';
+import { getInviterSummary, onUserWithdrawalRequested } from '../services/inviterCommissions';
 
 const router = Router();
+
+function hashPinBuffer(pin: string): Buffer {
+  return crypto.createHash('sha256').update(String(pin || '').trim()).digest();
+}
+
+function hashPinHex(pin: string): string {
+  return hashPinBuffer(pin).toString('hex');
+}
+
+function verifyPinHash(pin: string, storedHex: string): boolean {
+  try {
+    if (!pin || !storedHex) return false;
+    const expected = Buffer.from(storedHex, 'hex');
+    const actual = hashPinBuffer(pin);
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
 
 router.get('/profile', validateTelegramAuth, async (req: AuthRequest, res) => {
   const { data } = await supabase.from('users').select('*').eq('telegram_id', req.telegramUser!.id.toString()).single();
@@ -24,6 +45,297 @@ router.get('/invited', validateTelegramAuth, async (req: AuthRequest, res) => {
     res.json(summary);
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to load invited users' });
+  }
+});
+
+// GET /api/player/inviter/dashboard — complete Inviter role dashboard payload
+router.get('/inviter/dashboard', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+
+    const [userRes, summary, methodsRes, withdrawalsRes, supportRes] = await Promise.all([
+      supabase
+        .from('users')
+        .select('telegram_id, first_name, username, role, main_balance, bonus_balance, invited_reward, permissions')
+        .eq('telegram_id', telegramId)
+        .single(),
+      getInviterSummary(telegramId),
+      supabase
+        .from('withdrawal_methods')
+        .select('id, type, logo_url, min_withdrawal')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('withdrawals')
+        .select('id, amount, account_name, account_number, status, created_at, withdrawal_methods(type, logo_url)')
+        .eq('telegram_id', telegramId)
+        .order('created_at', { ascending: false })
+        .limit(30),
+      supabase
+        .from('settings')
+        .select('key, value')
+        .in('key', ['support_username', 'group_link', 'channel_link']),
+    ]);
+
+    if (userRes.error || !userRes.data) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const u = userRes.data;
+    const perms = (u.permissions && typeof u.permissions === 'object') ? u.permissions : {};
+    const supportRow = (supportRes.data || []).find((s: any) => s.key === 'support_username');
+
+    res.json({
+      user: {
+        telegram_id: u.telegram_id,
+        first_name: u.first_name,
+        username: u.username,
+        role: u.role,
+        main_balance: Number(u.main_balance || 0),
+        bonus_balance: Number(u.bonus_balance || 0),
+        invited_reward: Number(u.invited_reward || 0),
+      },
+      summary,
+      bank: perms.inviter_bank || null,
+      has_pin: Boolean(perms.inviter_pin_hash),
+      methods: methodsRes.data || [],
+      withdrawals: withdrawalsRes.data || [],
+      support_username: supportRow?.value || 'Choicebingosupport',
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load inviter dashboard' });
+  }
+});
+
+// POST /api/player/inviter/bank-setup — save bank withdrawal method, account details, and PIN
+router.post('/inviter/bank-setup', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { method_id, account_name, account_number, pin, current_pin } = req.body;
+
+    const cleanName = String(account_name || '').trim();
+    const cleanNum = String(account_number || '').replace(/\D/g, '').trim();
+    const cleanPin = String(pin || '').trim();
+    const cleanCurrentPin = String(current_pin || '').trim();
+
+    if (!method_id || !cleanName || !cleanNum) {
+      res.status(400).json({ error: 'Bank method, account holder name, and account number are required.' });
+      return;
+    }
+
+    const [{ data: user, error: uErr }, { data: method }] = await Promise.all([
+      supabase.from('users').select('permissions').eq('telegram_id', telegramId).single(),
+      supabase.from('withdrawal_methods').select('id, type, min_withdrawal').eq('id', method_id).eq('is_active', true).maybeSingle(),
+    ]);
+
+    if (uErr || !user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    if (!method) {
+      res.status(400).json({ error: 'Selected bank/wallet method is not active.' });
+      return;
+    }
+
+    const prevPerms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
+    const existingPinHash = prevPerms.inviter_pin_hash;
+
+    if (existingPinHash) {
+      if (!cleanCurrentPin || !verifyPinHash(cleanCurrentPin, existingPinHash)) {
+        res.status(401).json({ error: 'Incorrect current PIN. Please enter your existing PIN to update bank details.' });
+        return;
+      }
+      if (cleanPin && (cleanPin.length < 4 || cleanPin.length > 8)) {
+        res.status(400).json({ error: 'New PIN must be 4 to 8 characters.' });
+        return;
+      }
+    } else {
+      if (!cleanPin || cleanPin.length < 4 || cleanPin.length > 8) {
+        res.status(400).json({ error: 'Please set a 4 to 8 digit Withdrawal PIN.' });
+        return;
+      }
+    }
+
+    const inviterBank = {
+      method_id: method.id,
+      method_type: method.type,
+      min_withdrawal: Number(method.min_withdrawal || 0),
+      account_name: cleanName,
+      account_number: cleanNum,
+      updated_at: new Date().toISOString(),
+    };
+
+    const nextPerms = {
+      ...prevPerms,
+      inviter_bank: inviterBank,
+      inviter_pin_hash: cleanPin ? hashPinHex(cleanPin) : existingPinHash,
+    };
+
+    const { error: updErr } = await supabase
+      .from('users')
+      .update({ permissions: nextPerms })
+      .eq('telegram_id', telegramId);
+
+    if (updErr) {
+      res.status(500).json({ error: updErr.message });
+      return;
+    }
+
+    res.json({ success: true, bank: inviterBank, has_pin: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to save bank setup' });
+  }
+});
+
+// POST /api/player/inviter/withdraw — direct PIN-verified withdrawal using saved bank account
+router.post('/inviter/withdraw', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { amount, pin } = req.body;
+    const withdrawAmt = Number(amount || 0);
+    const cleanPin = String(pin || '').trim();
+
+    if (!withdrawAmt || isNaN(withdrawAmt) || withdrawAmt <= 0) {
+      res.status(400).json({ error: 'Please enter a valid withdrawal amount.' });
+      return;
+    }
+
+    const { data: user, error: uErr } = await supabase
+      .from('users')
+      .select('main_balance, first_name, username, permissions')
+      .eq('telegram_id', telegramId)
+      .single();
+
+    if (uErr || !user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const perms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
+    const bank = perms.inviter_bank;
+    const pinHash = perms.inviter_pin_hash;
+
+    if (!bank?.method_id || !bank?.account_number || !pinHash) {
+      res.status(400).json({ error: 'Please set up your Bank Account & Withdrawal PIN first.' });
+      return;
+    }
+
+    if (!cleanPin || !verifyPinHash(cleanPin, pinHash)) {
+      res.status(401).json({ error: 'Incorrect PIN. Please check your Withdrawal PIN and try again.' });
+      return;
+    }
+
+    // Check existing pending withdrawal
+    const { data: pending } = await supabase
+      .from('withdrawals')
+      .select('id')
+      .eq('telegram_id', telegramId)
+      .eq('status', 'pending')
+      .maybeSingle();
+
+    if (pending) {
+      res.status(400).json({ error: 'You already have a pending withdrawal request.' });
+      return;
+    }
+
+    // Validate active method & min_withdrawal
+    const { data: method } = await supabase
+      .from('withdrawal_methods')
+      .select('id, min_withdrawal, type')
+      .eq('id', bank.method_id)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (!method) {
+      res.status(400).json({ error: 'Saved withdrawal method is currently unavailable. Please update Bank settings.' });
+      return;
+    }
+
+    if (withdrawAmt < Number(method.min_withdrawal || 0)) {
+      res.status(400).json({ error: `Minimum withdrawal is ${method.min_withdrawal} ETB.` });
+      return;
+    }
+
+    const currentBal = Number(user.main_balance || 0);
+    if (currentBal < withdrawAmt) {
+      res.status(400).json({ error: `Insufficient Main Balance (${currentBal} ETB available).` });
+      return;
+    }
+
+    // Atomic deduction
+    const newBalance = Number((currentBal - withdrawAmt).toFixed(2));
+    const { data: updatedUser, error: dedErr } = await supabase
+      .from('users')
+      .update({ main_balance: newBalance })
+      .eq('telegram_id', telegramId)
+      .gte('main_balance', withdrawAmt)
+      .select('main_balance')
+      .single();
+
+    if (dedErr || !updatedUser) {
+      res.status(400).json({ error: 'Balance deduction failed. Please try again.' });
+      return;
+    }
+
+    // Create withdrawal row
+    const { data: withdrawal, error: insErr } = await supabase
+      .from('withdrawals')
+      .insert([{
+        telegram_id: telegramId,
+        method_id: method.id,
+        amount: withdrawAmt,
+        account_name: bank.account_name,
+        account_number: bank.account_number,
+        status: 'pending',
+      }])
+      .select('*, withdrawal_methods(type, logo_url)')
+      .single();
+
+    if (insErr) {
+      await supabase.from('users').update({ main_balance: currentBal }).eq('telegram_id', telegramId);
+      res.status(500).json({ error: insErr.message });
+      return;
+    }
+
+    if (withdrawal?.id) {
+      await onUserWithdrawalRequested(telegramId, withdrawal.id);
+    }
+
+    // Notify workers
+    try {
+      const { data: workers } = await supabase.from('users').select('telegram_id').eq('role', 'worker');
+      const botToken = process.env.BOT_TOKEN;
+      if (botToken && workers && workers.length > 0) {
+        const safeUsername = (user.username || user.first_name || 'Inviter').replace(/[_*[\]]/g, '\\$&');
+        const safeType = String(method.type || '').toUpperCase().replace(/[_*[\]]/g, '\\$&');
+        const safeAccName = String(bank.account_name || '').replace(/[_*[\]]/g, '\\$&');
+        const safeAccNum = String(bank.account_number || '').replace(/[_*[\]]/g, '\\$&');
+
+        const message =
+          `💸 *New Inviter Withdrawal Request!*\n\n` +
+          `🌟 Inviter: @${safeUsername}\n` +
+          `💰 Amount: *${withdrawAmt.toLocaleString('en-US')} ETB*\n` +
+          `🏦 Method: *${safeType}*\n` +
+          `📝 Name: *${safeAccName}*\n` +
+          `🔢 Account: \`${safeAccNum}\`\n\n` +
+          `👇 Please check the Admin Dashboard.`;
+
+        for (const w of workers) {
+          if (!w.telegram_id) continue;
+          fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: w.telegram_id, text: message, parse_mode: 'Markdown' }),
+            signal: AbortSignal.timeout(3000),
+          }).catch(() => {});
+        }
+      }
+    } catch {}
+
+    res.json({ success: true, withdrawal, main_balance: Number(updatedUser.main_balance || 0) });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Withdrawal failed' });
   }
 });
 // Fetch support contact and channel link from settings

@@ -952,8 +952,9 @@ router.put('/users/:telegramId/role', async (req, res) => {
   const prevPerms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
   const nextPerms: Record<string, any> = { ...prevPerms };
   if (role === 'inviter') {
+    const alreadyInv = user.role === 'inviter' || Boolean(prevPerms.is_inviter);
     nextPerms.is_inviter = true;
-    nextPerms.inviter_wallet = prevPerms.inviter_wallet || 'bonus_balance';
+    nextPerms.inviter_wallet = alreadyInv ? (prevPerms.inviter_wallet || 'main_balance') : 'main_balance';
     nextPerms.inviter_updated_at = new Date().toISOString();
   } else if (role === 'user') {
     nextPerms.is_inviter = false;
@@ -1001,7 +1002,9 @@ router.put('/users/:telegramId/inviter', async (req, res) => {
   if (fetchErr || !user) { res.status(404).json({ error: 'User not found' }); return; }
 
   const prevPerms = (user.permissions && typeof user.permissions === 'object') ? user.permissions : {};
-  const nextWallet = inviter_wallet === 'main_balance' ? 'main_balance' : (prevPerms.inviter_wallet || 'bonus_balance');
+  const nextWallet = inviter_wallet === 'bonus_balance'
+    ? 'bonus_balance'
+    : (inviter_wallet === 'main_balance' ? 'main_balance' : (prevPerms.is_inviter ? (prevPerms.inviter_wallet || 'main_balance') : 'main_balance'));
   const nextPerms = {
     ...prevPerms,
     is_inviter: Boolean(is_inviter),

@@ -426,7 +426,7 @@ export const useGameStore = create<GameStore>()(
           const cleanId = tgId ? tgId.replace(/[^\d]/g, '') : '';
           let q = supabase
             .from('users')
-            .select('main_balance, bonus_balance, status, role, total_wins, total_games');
+            .select('main_balance, bonus_balance, status, role, permissions, total_wins, total_games');
 
           if (tgId && cleanId && cleanId !== tgId) {
             q = q.or(`telegram_id.eq.${tgId},telegram_id.eq.${cleanId}`);
@@ -443,11 +443,18 @@ export const useGameStore = create<GameStore>()(
             const isInactive = data.status === 'inactive';
 
             const cur = get().user;
+            const newRole = data.role || cur?.role;
+            const newPerms = data.permissions ?? cur?.permissions;
+            const permsChanged =
+              Boolean(cur?.permissions?.is_inviter) !== Boolean(newPerms?.is_inviter) ||
+              cur?.permissions?.inviter_wallet !== newPerms?.inviter_wallet;
             if (
               !cur ||
               cur.main_balance !== newMain ||
               cur.bonus_balance !== newBonus ||
               cur.status !== data.status ||
+              cur.role !== newRole ||
+              permsChanged ||
               get().isBlocked !== isInactive
             ) {
               set((state) => ({
@@ -457,7 +464,8 @@ export const useGameStore = create<GameStore>()(
                   main_balance: newMain,
                   bonus_balance: newBonus,
                   status: data.status,
-                  role: data.role || state.user.role,
+                  role: newRole || state.user.role,
+                  permissions: newPerms ?? state.user.permissions,
                   total_wins: data.total_wins ?? state.user.total_wins,
                   total_games: data.total_games ?? state.user.total_games,
                 } : null,
@@ -512,6 +520,22 @@ export const useGameStore = create<GameStore>()(
         }
 
         // 4. Supabase Realtime WebSocket subscription (instant push when publication is enabled)
+        const applyRealtimeUserUpdate = (payload: any) => {
+          const updated = payload.new as User;
+          const isInactive = updated.status === 'inactive';
+          set((state) => ({
+            isBlocked: isInactive,
+            user: state.user ? {
+              ...state.user,
+              main_balance: Number(updated.main_balance || 0),
+              bonus_balance: Number(updated.bonus_balance || 0),
+              status: updated.status,
+              role: updated.role,
+              permissions: updated.permissions ?? state.user.permissions,
+            } : updated,
+          }));
+        };
+
         let channel: any = null;
         try {
           channel = supabase
@@ -524,20 +548,7 @@ export const useGameStore = create<GameStore>()(
                 table: 'users',
                 filter: `telegram_id=eq.${telegramId}`,
               },
-              (payload) => {
-                const updated = payload.new as User;
-                const isInactive = updated.status === 'inactive';
-                set((state) => ({
-                  isBlocked: isInactive,
-                  user: state.user ? {
-                    ...state.user,
-                    main_balance: Number(updated.main_balance || 0),
-                    bonus_balance: Number(updated.bonus_balance || 0),
-                    status: updated.status,
-                    role: updated.role,
-                  } : updated,
-                }));
-              }
+              applyRealtimeUserUpdate
             );
 
           if (cleanId && cleanId !== telegramId) {
@@ -549,20 +560,7 @@ export const useGameStore = create<GameStore>()(
                 table: 'users',
                 filter: `telegram_id=eq.${cleanId}`,
               },
-              (payload: any) => {
-                const updated = payload.new as User;
-                const isInactive = updated.status === 'inactive';
-                set((state) => ({
-                  isBlocked: isInactive,
-                  user: state.user ? {
-                    ...state.user,
-                    main_balance: Number(updated.main_balance || 0),
-                    bonus_balance: Number(updated.bonus_balance || 0),
-                    status: updated.status,
-                    role: updated.role,
-                  } : updated,
-                }));
-              }
+              applyRealtimeUserUpdate
             );
           }
 

@@ -27,7 +27,7 @@ function TelegramBackButton() {
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
 
-  const isRoot = location.pathname === '/' || location.pathname === '/admin' || location.pathname === '/worker' || location.pathname === '/super-admin';
+  const isRoot = location.pathname === '/' || location.pathname === '/admin' || location.pathname === '/worker' || location.pathname === '/super-admin' || location.pathname === '/inviter';
 
   useEffect(() => {
     if (!WebApp?.BackButton) return;
@@ -51,12 +51,24 @@ function TelegramBackButton() {
   return null;
 }
 
+function isInviterAccount(user: any): boolean {
+  return user?.role === 'inviter' || (user?.role === 'user' && Boolean(user?.permissions?.is_inviter));
+}
+
 function Navigation() {
   const location = useLocation();
   const { user, isProfileOpen, setProfileOpen, language, isSuperAdmin } = useGameStore();
 
-  // Hide the player bottom navigation if the user is an Admin, Worker, Super Admin, or on Install page
-  if (user?.role === 'admin' || user?.role === 'worker' || isSuperAdmin || location.pathname === '/install' || location.pathname === '/super-admin') {
+  // Hide the player bottom navigation if the user is an Admin, Worker, Inviter, Super Admin, or on Install page
+  if (
+    user?.role === 'admin' ||
+    user?.role === 'worker' ||
+    isInviterAccount(user) ||
+    isSuperAdmin ||
+    location.pathname === '/install' ||
+    location.pathname === '/super-admin' ||
+    location.pathname === '/inviter'
+  ) {
     return null;
   }
 
@@ -129,6 +141,10 @@ function RoleRouter() {
   if (user?.role === 'worker') {
     return <Navigate to="/worker" replace />;
   }
+
+  if (isInviterAccount(user)) {
+    return <Navigate to="/inviter" replace />;
+  }
   
   // Default user role sees the normal bingo home page
   return <Home />;
@@ -148,6 +164,7 @@ import AdminSupportVideos from './pages/AdminSupportVideos';
 import AdminQrCode from './pages/AdminQrCode';
 import InstallApp from './pages/InstallApp';
 import SuperAdmin from './pages/SuperAdmin';
+import InviterDashboard from './pages/InviterDashboard';
 
 import DepositHistory from './pages/DepositHistory';
 import WithdrawHistory from './pages/WithdrawHistory';
@@ -252,6 +269,7 @@ function App() {
           <Route path="/admin/qr-code" element={<AdminQrCode />} />
           <Route path="/admin/system-players" element={<AdminSystemPlayers />} />
           <Route path="/worker" element={<Worker />} />
+          <Route path="/inviter" element={<InviterDashboard />} />
           <Route path="/super-admin" element={<SuperAdmin />} />
         </Routes></ErrorBoundary>
         <Profile />
